@@ -10,6 +10,7 @@
 @import "./messages.css";
 @import "./reaction-bar.css";
 @import "./send-message.css";
+@import "./media.css";
 @import "./toaster.css";
 @import "./forward-dialog.css";
 @import "./pinned-view.css";

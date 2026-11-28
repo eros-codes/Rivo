@@ -23,6 +23,24 @@ let heardAt = 0;
 const heard = () => {
 	heardAt = Date.now();
 };
+/** the shortest time seen between two of the server's keep-alive pings */
+let pingGap = Infinity;
+let lastPingAt = 0;
+const pinged = () => {
+	const now = Date.now();
+	if (lastPingAt) pingGap = Math.min(pingGap, now - lastPingAt);
+	lastPingAt = now;
+	heard();
+};
+/**
+ * Silent for longer than this, a connection that still says "connected" is
+ * taken for dead: a phone coming back from the background often holds a
+ * socket the system closed meanwhile, and the library would notice only a
+ * ping-and-timeout later (seconds in which nothing arrives). A ping and a
+ * half, never under 8 s (the default ping comes every 5 s).
+ */
+const STALE_MIN_MS = 8000;
+const staleAfterMs = () => Math.max(STALE_MIN_MS, Number.isFinite(pingGap) ? pingGap * 1.5 : 0);
 
 const visible = () => document.visibilityState !== "hidden";
 
@@ -178,7 +196,7 @@ export function connect(callbacks: NonNullable<typeof lifecycle>): void {
 	for (const event of handlers.keys()) listen(event);
 	socket.onAny(heard);
 	// the server's keep-alive (every few seconds while connected)
-	socket.io.on("ping", heard);
+	socket.io.on("ping", pinged);
 
 	socket.on("connect", () => {
 		heard();
@@ -231,9 +249,15 @@ export function connect(callbacks: NonNullable<typeof lifecycle>): void {
 	document.addEventListener("visibilitychange", () => {
 		if (socket?.connected)
 			socket.emit("presence:visibility", { visible: visible() });
+		if (!visible() || !socket || ended) return;
 		// a phone waking up: reconnect now rather than at the next retry
-		if (visible() && socket && !socket.connected && !ended)
+		if (!socket.connected) socket.connect();
+		// or, quiet for too long, its "connected" socket is most likely dead:
+		// a new one now (what was missed is caught up on connecting)
+		else if (silentForMs() > staleAfterMs()) {
+			socket.disconnect();
 			socket.connect();
+		}
 	});
 	window.addEventListener("online", () => {
 		if (socket && !socket.connected && !ended) socket.connect();

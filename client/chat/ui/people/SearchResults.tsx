@@ -33,6 +33,7 @@ function hitBubble(h: SearchHit, meId: number | null): BubbleData {
 	return {
 		key: `s${h.id}`,
 		id: h.id,
+		conversationId: h.conversationId,
 		clientId: null,
 		mine,
 		text: h.text,
@@ -50,6 +51,12 @@ function hitBubble(h: SearchHit, meId: number | null): BubbleData {
 		status: mine ? (h.isSeen ? "seen" : "sent") : null,
 		error: null,
 		unseen: false,
+		// (a caption found by search shows as text: the file is in the chat)
+		kind: "text",
+		attachment: null,
+		attachments: [],
+		playedAt: null,
+		uploads: null,
 	};
 }
 

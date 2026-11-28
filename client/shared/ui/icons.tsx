@@ -289,6 +289,42 @@ export const Icons = {
 		20,
 		<path fill="currentColor" d="M21 3H3C2 3 1 4 1 5v14c0 1.1.9 2 2 2h18c1 0 2-1 2-2V5c0-1-1-2-2-2m0 16H3V5h18zm-9-9l-3 4h8l-2.5-3.5zM5 16l3-4l2 2.7L13 10l5 6z" />,
 	),
+	Attach: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="m20.5 11.3l-8.2 8.2a5.3 5.3 0 0 1-7.5-7.5l8.6-8.6a3.5 3.5 0 0 1 5 5l-8.6 8.6a1.8 1.8 0 0 1-2.5-2.5l7.9-7.9" />,
+	),
+	Download: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19.5h14" />,
+	),
+	File: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zm0 0v5h5" />,
+	),
+	Mic: make(
+		"0 0 24 24",
+		24,
+		<g fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8">
+			<rect x="8.5" y="2.5" width="7" height="12" rx="3.5" />
+			<path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" />
+		</g>,
+	),
+	Play: make("0 0 24 24", 24, <path fill="currentColor" d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.6-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14" />),
+	Pause: make(
+		"0 0 24 24",
+		24,
+		<path fill="currentColor" d="M7 4.5h3.2a.8.8 0 0 1 .8.8v13.4a.8.8 0 0 1-.8.8H7a.8.8 0 0 1-.8-.8V5.3a.8.8 0 0 1 .8-.8m6.8 0H17a.8.8 0 0 1 .8.8v13.4a.8.8 0 0 1-.8.8h-3.2a.8.8 0 0 1-.8-.8V5.3a.8.8 0 0 1 .8-.8" />,
+	),
+	Music: make(
+		"0 0 24 24",
+		24,
+		<path fill="currentColor" d="M19 3.5v11.25a3.25 3.25 0 1 1-1.5-2.74V7.6l-8 1.9v7.25a3.25 3.25 0 1 1-1.5-2.74V6.2a1 1 0 0 1 .77-.97l9-2.15A1 1 0 0 1 19 4z" />,
+	),
+	Previous: make("0 0 24 24", 24, <path fill="currentColor" d="M6 5a1 1 0 0 1 1 1v4.6l9.5-5.9A1 1 0 0 1 18 5.55v12.9a1 1 0 0 1-1.5.85L7 13.4V18a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1" />),
+	Next: make("0 0 24 24", 24, <path fill="currentColor" d="M18 5a1 1 0 0 0-1 1v4.6L7.5 4.7A1 1 0 0 0 6 5.55v12.9a1 1 0 0 0 1.5.85L17 13.4V18a1 1 0 1 0 2 0V6a1 1 0 0 0-1-1" />),
 	Online: make(
 		"0 0 24 24",
 		24,

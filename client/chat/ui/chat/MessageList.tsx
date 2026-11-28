@@ -452,27 +452,40 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 				showToast("This message is no longer available");
 				return;
 			}
-			// rendered on the next frame (it may have just been loaded)
-			requestAnimationFrame(() => {
+			// Its bubble may not be on the page yet (it may have just been
+			// loaded): looked for on each frame, for up to about a second.
+			let frames = 0;
+			const go = () => {
+				if (!alive) return;
 				const el = scroller.current;
 				const node = el?.querySelector<HTMLElement>(`[data-message-id="${focus.messageId}"]`);
-				if (!el || !node) return;
+				if (!el || !node) {
+					if (++frames < 60) requestAnimationFrame(go);
+					return;
+				}
 				// Only the list scrolls (scrollIntoView also moves every scrollable
 				// thing around it: on an iPhone the whole page shifts), and the
 				// message is centred in the part not under the header or the
-				// message box. Nothing pulls the list down meanwhile.
+				// message box. Nothing pulls the list down meanwhile, and no
+				// older page loads under it on the way.
 				stopChase();
+				jumpingUntil.current = Date.now() + 1200;
 				const cs = getComputedStyle(el);
 				const padTop = parseFloat(cs.paddingTop) || 0;
 				const padBottom = parseFloat(cs.paddingBottom) || 0;
 				const at = contentTop(el, focus.messageId) ?? 0;
 				const room = el.clientHeight - padTop - padBottom;
-				const target = at + node.offsetHeight / 2 - padTop - room / 2;
-				jumpingUntil.current = Date.now() + 900;
-				el.scrollTo({ top: Math.max(0, Math.min(target, el.scrollHeight - el.clientHeight)), behavior: "smooth" });
+				const target = Math.max(0, Math.min(at + node.offsetHeight / 2 - padTop - room / 2, el.scrollHeight - el.clientHeight));
+				// far away: straight to a screen short of it, then the last screen
+				// smoothly (a smooth scroll across hundreds of messages is slow,
+				// and a phone can cut it short on the way)
+				const screen = el.clientHeight;
+				if (Math.abs(el.scrollTop - target) > screen * 2) el.scrollTop = target + (el.scrollTop > target ? screen : -screen);
+				el.scrollTo({ top: target, behavior: "smooth" });
 				setHighlighted(focus.messageId);
-				window.setTimeout(() => setHighlighted((h) => (h === focus.messageId ? null : h)), 500);
-			});
+				window.setTimeout(() => setHighlighted((h) => (h === focus.messageId ? null : h)), 900);
+			};
+			requestAnimationFrame(go);
 		})();
 		return () => {
 			alive = false;

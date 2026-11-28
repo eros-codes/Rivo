@@ -21,6 +21,8 @@ model User {
   name         String
   username     String    @unique
   email        String    @unique
+  /// the mailbox the email reaches (Gmail's dots and "+…" ignored): one account per mailbox
+  emailKey     String    @unique
   bio          String?
   profilePics  String[]
   isOnline     Boolean   @default(false)
@@ -36,6 +38,7 @@ model User {
   ownedContacts  Contact[] @relation("owner")
   contacts       Contact[] @relation("contact")
   messages       Message[]
+  attachments    Attachment[]
   pushSubscriptions PushSubscription[]
   conversations  ConversationMember[]
   reactions      MessageReaction[]
@@ -122,6 +125,7 @@ model Conversation {
   members       ConversationMember[]
   messages      Message[]
   contacts      Contact[]
+  attachments   Attachment[]
 }
 
 model ConversationMember {
@@ -155,6 +159,12 @@ model Message {
   isTimeCapsule  Boolean      @default(false)
   scheduledFor   DateTime?
   openedAt       DateTime?
+  // what it is: "text" | "voice" | "image" | "video" | "file" | "audio"
+  // (the text, if any, is its caption)
+  kind           String       @default("text")
+  // a voice message was listened to (by the other person)
+  playedAt       DateTime?
+  attachments    Attachment[]
   // id the sending device gave the message, so a retried send is stored once
   clientId       String?
   replyToId      Int?
@@ -176,6 +186,52 @@ model Message {
   @@index([isTimeCapsule, scheduledFor])
   // changes of a chat since a moment (sync after a reconnect)
   @@index([conversationId, updatedAt])
+}
+
+// A file sent in a chat (a voice message, a picture, a video, any file, a
+// song). Stored on disk outside public/, encrypted with its own key (DEK,
+// wrapped by the KEK like a message's), and served only to the chat's
+// members. Uploaded before the message that carries it is sent: until then
+// it belongs to its uploader and its chat, and one left unsent is removed.
+model Attachment {
+  id             Int          @id @default(autoincrement())
+  // null until the message is sent
+  message        Message?     @relation(fields: [messageId], references: [id])
+  messageId      Int?
+  uploader       User         @relation(fields: [uploaderId], references: [id])
+  uploaderId     Int
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  conversationId Int
+  // its place in the message (an album holds several)
+  position       Int          @default(0)
+  // "voice" | "image" | "video" | "file" | "audio"
+  kind           String
+  // "uploading" while its pieces arrive, "ready" when whole
+  status         String       @default("uploading")
+  // the file's name on disk: random, never what the sender called it
+  storageKey     String       @unique
+  mime           String
+  // bytes as stored (encrypted); and how many have arrived (a resumed upload goes on from there)
+  size           Int
+  received       Int          @default(0)
+  // encrypted in pieces of this size, so a part can be read on its own (seeking in a song or a video)
+  chunkSize      Int
+  // its key (DEK), wrapped by the KEK; iv is the first piece's (the rest count up from it)
+  wrapped_dek    String
+  key_id         String
+  iv             String
+  // sealed with its key: { name, durationMs, waveform, width, height, title, artist }
+  meta           String?
+  // a 16×16 picture shown before a one-time picture or video is opened (sealed too)
+  preview        String?
+  // a small picture (a video's frame, a song's cover), a file of its own
+  thumbKey       String?      @unique
+  createdAt      DateTime     @default(now())
+
+  @@index([messageId])
+  @@index([uploaderId])
+  // the clean-up of uploads never sent
+  @@index([status, createdAt])
 }
 
 model PushSubscription {

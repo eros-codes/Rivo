@@ -1,5 +1,5 @@
 // What the chat app keeps in memory, besides the server's own shapes.
-import type { LiveMessage, PinnedItem } from "../../shared/api/types";
+import type { LiveMessage, MediaKind, MessageKind, PinnedItem } from "../../shared/api/types";
 
 export type SendMode = "normal" | "one-time" | "time-capsule";
 
@@ -8,6 +8,24 @@ export interface ReplyRef {
 	id: number;
 	senderId: number;
 	text: string;
+}
+
+/** The file of a message this device is sending (the bytes themselves stay in memory: services/outbox.ts). */
+export interface PendingFile {
+	kind: MediaKind;
+	name: string;
+	size: number;
+	width?: number;
+	height?: number;
+	/** the server's id of the upload, once it has one */
+	uploadId: number | null;
+	/** the server has all of it */
+	ready: boolean;
+	/** 0…1 */
+	progress: number;
+	/** a voice message's length and waveform */
+	durationMs?: number;
+	waveform?: number[];
 }
 
 /** A message this device is sending (or failed to send). */
@@ -31,6 +49,10 @@ export interface Pending {
 	error: string | null;
 	/** a forwarded batch goes out together */
 	batchId: string | null;
+	/** the files sent with it (the text is then its caption); several for an album */
+	files?: PendingFile[];
+	/** what a forwarded message is (shown until the server confirms) */
+	forwardKind?: MessageKind;
 }
 
 /** The part of a chat this device has loaded. */
@@ -66,6 +88,7 @@ export interface ForwardSource {
 	text: string;
 	/** the original author's name (shown until the server confirms) */
 	forwardedFrom: string;
+	kind?: MessageKind;
 }
 
 export interface Toast {

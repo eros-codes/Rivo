@@ -224,20 +224,44 @@ export async function loadOlder(convId: number): Promise<boolean> {
 	}
 }
 
-/** Loads older pages until a message is in memory (for jumping to it). */
-export async function loadUntil(convId: number, messageId: number, maxPages = 20): Promise<LiveMessage | null> {
-	for (let i = 0; i <= maxPages; i++) {
+/** Waits (briefly) for an older page that is already loading to arrive. */
+async function olderSettled(convId: number, maxMs = 15_000): Promise<void> {
+	const start = Date.now();
+	while (getCache(convId)?.loadingOlder && Date.now() - start < maxMs) await new Promise((r) => setTimeout(r, 100));
+}
+
+/**
+ * Makes sure a message is in memory, for jumping to it. When it is older
+ * than everything loaded, one request brings everything from there back to
+ * the start of its block of PAGE_SIZE (counted from the chat's first message:
+ * in a chat of 200, the 30th brings 1–200, the 70th 51–200). The list stays
+ * one unbroken stretch up to the newest, as scrolling up would have made it,
+ * without a page-by-page round trip each. An older page already on its way
+ * is waited for, not counted as a failure.
+ */
+export async function loadUntil(convId: number, messageId: number): Promise<LiveMessage | null> {
+	const inMemory = () => getCache(convId)?.messages.find((m) => m.id === messageId) ?? null;
+	// (more than one round only when the server capped an answer: a very long way back)
+	for (let round = 0; round < 10; round++) {
+		await olderSettled(convId);
 		const c = getCache(convId);
-		if (!c) return null;
-		const found = c.messages.find((m) => m.id === messageId);
+		if (!c || c.status !== "ready" || ui.get().openConvId !== convId) return null;
+		const found = inMemory();
 		if (found) return found;
 		// an id smaller than every loaded one may still be older history
-		if (!c.hasMore) return null;
-		if (ui.get().openConvId !== convId) return null;
-		const ok = await loadOlder(convId);
-		if (!ok) return null;
+		const first = c.messages[0];
+		if (!c.hasMore || !first) return null;
+		updateExisting(convId, (x) => ({ ...x, loadingOlder: true }));
+		try {
+			const page = await conversationsApi.page(convId, { limit: PAGE_SIZE, before: first.createdAt, beforeId: first.id, until: messageId });
+			updateExisting(convId, (x) => withOlderPage(x, page));
+			if (page.messages.length === 0) return inMemory();
+		} catch {
+			updateExisting(convId, (x) => ({ ...x, loadingOlder: false }));
+			return null;
+		}
 	}
-	return null;
+	return inMemory();
 }
 
 export async function loadPinned(convId: number): Promise<void> {

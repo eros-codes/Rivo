@@ -1,6 +1,8 @@
 // Shows what the integrity migration (20261007090000_integrity_constraints)
-// would clean up in this database. It changes nothing: run it before
-// `npx prisma migrate deploy` on a database with real data.
+// would clean up in this database, and the accounts that stop the
+// one-account-per-mailbox migration (20261126090000_user_email_key). It
+// changes nothing: run it before `npx prisma migrate deploy` on a database
+// with real data.
 //
 //   npm run db:check
 import "../env.ts";
@@ -16,6 +18,11 @@ interface ExtraSaved {
 	ownerId: number;
 	rows: number;
 	messagesToMove: number;
+}
+interface SameMailbox {
+	mailbox: string;
+	ids: number[];
+	emails: string[];
 }
 interface DoubleContact {
 	ownerId: number;
@@ -41,6 +48,20 @@ async function main(): Promise<void> {
 		FROM "Contact" WHERE NOT "isSaved"
 		GROUP BY 1, 2 HAVING count(*) > 1 ORDER BY 1, 2`);
 
+	// (the migration's own rule, on the email column: it runs before the column exists)
+	const mailboxes = await prisma.$queryRawUnsafe<SameMailbox[]>(`
+		SELECT k."mailbox", array_agg(k."id" ORDER BY k."id") AS "ids", array_agg(k."email" ORDER BY k."id") AS "emails"
+		FROM (
+			SELECT "id", "email", CASE
+				WHEN split_part(lower(trim("email")), '@', 2) IN ('gmail.com', 'googlemail.com')
+				 AND replace(split_part(split_part(lower(trim("email")), '@', 1), '+', 1), '.', '') <> ''
+				THEN replace(split_part(split_part(lower(trim("email")), '@', 1), '+', 1), '.', '') || '@gmail.com'
+				ELSE lower(trim("email"))
+			END AS "mailbox"
+			FROM "User"
+		) k
+		GROUP BY 1 HAVING count(*) > 1 ORDER BY 1`);
+
 	console.log("Integrity check (nothing is changed)\n");
 	console.log(`Chat members listed twice:          ${members.length}`);
 	for (const r of members) console.log(`  chat ${r.conversationId}: user ${r.userId} × ${r.copies}  → the extra copies are removed`);
@@ -53,6 +74,9 @@ async function main(): Promise<void> {
 	}
 	const total = members.length + saved.length + contacts.length;
 	console.log(total === 0 ? "\nNothing to clean up: the migration only adds the constraints." : `\n${total} item(s) above will be cleaned up by the migration.`);
+	console.log(`\nAccounts that reach the same mailbox: ${mailboxes.length}`);
+	for (const r of mailboxes) console.log(`  ${r.mailbox}: users ${r.ids.join(", ")} (${r.emails.join(", ")})`);
+	if (mailboxes.length) console.log("  → the one-account-per-mailbox migration stops on these: keep one of each (delete the others' accounts) first.");
 }
 
 main()

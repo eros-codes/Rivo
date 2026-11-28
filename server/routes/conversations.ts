@@ -4,36 +4,65 @@ import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { ChangesSince, ClearChat, ConversationIdParam, messagesPage, type PageQuery } from "../../shared/schemas/conversations.ts";
 import { check, parse } from "../http/validate.ts";
-import { decryptBody, isCapsuleLocked, loadReplySenders, serializeMessage, unavailableMessage } from "../utils/messageView.ts";
+import { decryptBody, isCapsuleLocked, loadReplySenders, MESSAGE_INCLUDE, serializeMessage, unavailableMessage } from "../utils/messageView.ts";
 import { isMember } from "../services/caches.ts";
 import { clearConversation, statusFor } from "../services/messages.ts";
 import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { log } from "../utils/logger.ts";
 import { messageOf } from "../utils/errors.ts";
 import { iso } from "../utils/wire.ts";
-import type { PinnedItem, WireMessage } from "../../shared/api.ts";
+import type { MessageKind, PinnedItem, WireMessage } from "../../shared/api.ts";
 import { reply } from "../http/reply.ts";
 
 const router = Router();
 
-const MESSAGE_INCLUDE = { reactions: { select: { userId: true, emoji: true }, orderBy: { id: "asc" } } } satisfies Prisma.MessageInclude;
 
 /** Which page of a chat: how many messages, older than which one. */
 const MessagesPage = messagesPage(config.pages.defaultLimit, config.pages.maxLimit);
 
+/** At most this many messages in one answer that reaches back to a message (`until`). */
+const MAX_UNTIL = 2000;
+
+/** (createdAt, id) strictly before a message: the chat's order. */
+function olderThan(createdAt: Date, id: number): Prisma.MessageWhereInput {
+	return { OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }] };
+}
+
+/**
+ * How many messages a page that must reach back to message `until` holds:
+ * every one from the cursor back to it, and back to the start of its block
+ * of `limit` (blocks counted from the chat's first message: with 200 messages
+ * and a limit of 50, the 30th is in 1–50 and the 70th in 51–100). `limit`
+ * when it is not older than the cursor or not in this chat.
+ */
+async function reachBackTo(convId: number, base: Prisma.MessageWhereInput, until: number, limit: number): Promise<number> {
+	const target = await prisma.message.findFirst({ where: { id: until, conversationId: convId, isDeleted: false }, select: { id: true, createdAt: true } });
+	if (!target) return limit;
+	const live: Prisma.MessageWhereInput = { conversationId: convId, isDeleted: false };
+	const [before, fromIt] = await Promise.all([
+		// before it in the chat: where its block starts
+		prisma.message.count({ where: { ...live, ...olderThan(target.createdAt, target.id) } }),
+		// between the cursor and it (it included)
+		prisma.message.count({ where: { AND: [base, { NOT: olderThan(target.createdAt, target.id) }] } }),
+	]);
+	if (fromIt === 0) return limit;
+	return Math.min(MAX_UNTIL, Math.max(limit, fromIt + (before % limit)));
+}
+
 /** Messages older than (before, beforeId), newest first then reversed. */
-async function loadPage(convId: number, viewerId: number, { limit, before, beforeId }: PageQuery): Promise<{ messages: WireMessage[]; hasMore: boolean }> {
+async function loadPage(convId: number, viewerId: number, { limit, before, beforeId, until }: PageQuery): Promise<{ messages: WireMessage[]; hasMore: boolean }> {
 	const where: Prisma.MessageWhereInput = { conversationId: convId, isDeleted: false };
 	if (before && beforeId) where.OR = [{ createdAt: { lt: before } }, { createdAt: before, id: { lt: beforeId } }];
 	else if (before) where.createdAt = { lt: before };
+	const take = until ? await reachBackTo(convId, where, until, limit) : limit;
 	const rows = await prisma.message.findMany({
 		where,
 		orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-		take: limit + 1,
+		take: take + 1,
 		include: MESSAGE_INCLUDE,
 	});
-	const hasMore = rows.length > limit;
-	const page = rows.slice(0, limit).reverse();
+	const hasMore = rows.length > take;
+	const page = rows.slice(0, take).reverse();
 	const replySenders = await loadReplySenders(page);
 	const now = new Date();
 	const messages = page.map((m): WireMessage => {
@@ -129,15 +158,20 @@ async function pinnedOf(convId: number, viewerId: number): Promise<PinnedItem[]>
 			isTimeCapsule: true,
 			scheduledFor: true,
 			openedAt: true,
+			kind: true,
 		},
 	});
 	const now = new Date();
-	return pinned.map((m) => ({
-		id: m.id,
-		text: isCapsuleLocked(m, now) && m.senderId !== viewerId ? null : decryptBody(m).text,
-		senderId: m.senderId,
-		createdAt: iso(m.createdAt),
-	}));
+	return pinned.map((m) => {
+		const locked = isCapsuleLocked(m, now) && m.senderId !== viewerId;
+		return {
+			id: m.id,
+			text: locked ? null : decryptBody(m).text,
+			kind: locked ? ("text" as const) : (m.kind as MessageKind),
+			senderId: m.senderId,
+			createdAt: iso(m.createdAt),
+		};
+	});
 }
 
 router.get("/:id/pinned", requireAuth, async (req, res) => {

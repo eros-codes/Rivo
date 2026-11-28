@@ -2,7 +2,7 @@
 // account) until the server has them, and removed when the user signs out.
 import { read, write } from "../../shared/lib/storage";
 import { outbox } from "../state/stores";
-import type { Pending } from "../state/types";
+import type { Pending, PendingFile } from "../state/types";
 
 const key = (userId: number) => `rivo.outbox.${userId}`;
 
@@ -10,6 +10,27 @@ function isPending(v: unknown): v is Pending {
 	if (!v || typeof v !== "object") return false;
 	const p = v as Pending;
 	return typeof p.clientId === "string" && typeof p.conversationId === "number" && typeof p.text === "string" && typeof p.createdAt === "string";
+}
+
+/**
+ * A stored message's files: only what the server knows of them survives a
+ * reload (their bytes were in memory); a message whose files it has all of
+ * can still be sent.
+ */
+function filesOf(p: Pending): PendingFile[] | null {
+	const list = (p as { files?: unknown; file?: unknown }).files ?? ((p as { file?: unknown }).file ? [(p as { file?: unknown }).file] : null);
+	if (!Array.isArray(list) || list.length === 0) return null;
+	const out = list.slice(0, 10).map(oneFile);
+	return out.every((f) => f !== null) ? (out as PendingFile[]) : null;
+}
+
+function oneFile(v: unknown): PendingFile | null {
+	const f = v as PendingFile | null;
+	if (!f || typeof f !== "object" || typeof f.name !== "string" || typeof f.size !== "number" || typeof f.kind !== "string") return null;
+	const uploadId = typeof f.uploadId === "number" ? f.uploadId : null;
+	const waveform = Array.isArray(f.waveform) ? f.waveform.filter((x: unknown) => typeof x === "number").slice(0, 128) : undefined;
+	const durationMs = typeof f.durationMs === "number" ? f.durationMs : undefined;
+	return { kind: f.kind, name: f.name, size: f.size, width: f.width, height: f.height, durationMs, waveform, uploadId, ready: !!f.ready && uploadId !== null, progress: f.ready ? 1 : 0 };
 }
 
 /** Loads what was waiting to be sent (everything goes back in the queue). */
@@ -37,6 +58,8 @@ export function restoreOutbox(userId: number): void {
 				status: item.status === "failed" && item.error ? "failed" : "queued",
 				error: item.status === "failed" ? (item.error ?? null) : null,
 				batchId: null,
+				...(filesOf(item) ? { files: filesOf(item)! } : {}),
+				...(typeof item.forwardKind === "string" ? { forwardKind: item.forwardKind } : {}),
 			};
 		}
 		outbox.set((s) => ({ ...byId, ...s }));

@@ -87,7 +87,7 @@ async function main(): Promise<number> {
 			before = m.id;
 			checked++;
 			// a deleted message keeps no text: nothing to read
-			if (!m.ciphertext) {
+			if (m.ciphertext == null) {
 				deleted++;
 				continue;
 			}
@@ -98,12 +98,37 @@ async function main(): Promise<number> {
 		}
 	}
 
-	if (checked === 0) {
+	// attachments: their key opens and the details stored with them read
+	// (the files themselves are not read: they may be large, and are not backed up)
+	let files = 0;
+	let lastFile = 0;
+	while (checked + files < opts.limit) {
+		const rows = await prisma.attachment.findMany({
+			where: { ...(opts.key ? { key_id: opts.key } : {}), id: { gt: lastFile } },
+			orderBy: { id: "asc" },
+			take: Math.min(BATCH, opts.limit - checked - files),
+			select: { id: true, key_id: true, wrapped_dek: true, meta: true, preview: true },
+		});
+		if (rows.length === 0) break;
+		for (const a of rows) {
+			lastFile = a.id;
+			files++;
+			try {
+				const dek = unwrapDEK(a.wrapped_dek, a.key_id);
+				if (a.meta) openText(a.meta, dek);
+				if (a.preview) openText(a.preview, dek);
+			} catch (e) {
+				failures.push({ id: a.id, key: `${a.key_id}, attachment`, problem: messageOf(e) ?? String(e) });
+			}
+		}
+	}
+
+	if (checked === 0 && files === 0) {
 		console.log(opts.key ? `No message is wrapped with "${opts.key}".` : "There are no messages.");
 		return opts.key ? 2 : 0;
 	}
 	const keys = [...perKey].map(([k, n]) => `${k}: ${n}`).join(", ") || "none";
-	console.log(`checked ${checked} message(s) (${keys}; ${deleted} deleted, nothing to read)`);
+	console.log(`checked ${checked} message(s) (${keys}; ${deleted} deleted, nothing to read) and ${files} attachment key(s)`);
 	if (failures.length === 0) {
 		console.log("✓ every one of them decrypts");
 		return 0;

@@ -79,3 +79,6 @@ secrets.json
 # Pictures for the test data (npm run db:seed): yours, not the repo's
 /prisma/seed/avatars/*
 !/prisma/seed/avatars/README.md
+
+# Attachments (MEDIA_DIR): user files, encrypted, never in git
+storage/

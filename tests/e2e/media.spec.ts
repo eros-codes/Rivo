@@ -1,0 +1,275 @@
+// Pictures and files in the app: picking them, the caption, the upload, the
+// other side seeing and opening them, a one-time picture, and nothing of a
+// picture's metadata leaving the device.
+import { expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import sharp from "sharp";
+import { connect, open, openChat, people, test } from "./support/app.ts";
+
+/** A JPEG with a location in it, as a phone's camera writes one. */
+async function cameraPhoto(): Promise<Buffer> {
+	return sharp({ create: { width: 1200, height: 900, channels: 3, background: "#2a7ab8" } })
+		.jpeg()
+		.withMetadata({ exif: { IFD0: { Copyright: "secret-place-52.37N" } } })
+		.toBuffer();
+}
+
+test("a photo with a caption and a file: uploaded, shown on the other side, saved; no metadata leaves the phone", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	// a photo
+	await A.page.click("button.attach-btn");
+	await A.page.locator(".attach-menu").waitFor();
+	await A.page.locator("input[type=file][accept^='image']").setInputFiles({ name: "IMG_0001.jpg", mimeType: "image/jpeg", buffer: await cameraPhoto() });
+	await expect(A.page.locator(".attach-item.photo img")).toBeVisible();
+	await expect(A.page.locator("textarea.message-input")).toHaveAttribute("placeholder", "Add a caption...");
+	await A.page.fill("textarea.message-input", "the lake");
+	await A.page.locator("button.send-btn").click();
+	await expect(A.page.locator(".attach-tray")).toHaveCount(0);
+
+	const photo = B.page.locator(".chat-message.has-media", { hasText: "the lake" });
+	await expect(photo.locator(".msg-photo img")).toBeVisible();
+	await expect(A.page.locator(".chat-message.has-media .media-progress")).toHaveCount(0);
+	// what reached the server is the phone's own JPEG: no EXIF
+	const rows = await ann!.db<{ id: number; meta: string | null }[]>("attachment", "findMany", { where: { conversationId: ab, kind: "image" } });
+	expect(rows.length).toBe(1);
+	const bytes = await ben!.bytes(`/api/attachments/${rows[0]!.id}`);
+	expect(bytes.body.includes("secret-place")).toBe(false);
+	// the chat list says what it is
+	await expect(B.page.getByText("📷 the lake").first()).toBeVisible();
+
+	// opened on the whole screen, and closed again
+	await photo.locator(".msg-photo").click();
+	await expect(B.page.locator(".media-viewer img")).toBeVisible();
+	await B.page.keyboard.press("Escape");
+	await expect(B.page.locator(".media-viewer")).toHaveCount(0);
+
+	// a file, without a caption
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file]:not([accept])").setInputFiles({ name: "notes <b>.txt", mimeType: "text/plain", buffer: Buffer.from("<script>alert(1)</script> hello") });
+	await expect(A.page.locator(".attach-item .attach-file-name")).toHaveText("notes <b>.txt");
+	await A.page.locator("button.send-btn").click();
+	const card = B.page.locator(".file-card", { hasText: "notes <b>.txt" });
+	await expect(card).toBeVisible();
+	const download = B.page.waitForEvent("download");
+	await card.click();
+	const saved = await download;
+	expect(saved.suggestedFilename()).toBe("notes _b_.txt");
+	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("a one-time photo: its cover until it is tapped; opened once, then gone when the reader leaves", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	await connect(ann!, ben!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept^='image']").setInputFiles({ name: "x.jpg", mimeType: "image/jpeg", buffer: await cameraPhoto() });
+	await A.page.locator(".attach-item.photo img").waitFor();
+	await A.page.locator("button.send-btn").click({ button: "right" });
+	await A.page.locator(".onetime-trigger-btn[aria-label='One-time message']").click();
+	await A.page.locator("button.send-btn").click();
+
+	const cover = B.page.locator("button.onetime-cover");
+	await expect(cover).toContainText("Photo · tap to view");
+	await expect(B.page.locator(".chat-message .msg-photo img"), "nothing of it is downloaded before the tap").toHaveCount(0);
+	await expect(A.page.locator(".onetime-cover")).toContainText("not opened yet");
+	await cover.click();
+	await expect(B.page.locator(".media-viewer.onetime img")).toBeVisible();
+	await expect(B.page.locator(".media-viewer button[aria-label='Save']"), "no saving").toHaveCount(0);
+	await B.page.keyboard.press("Escape");
+	await expect(B.page.locator(".onetime-cover.opened")).toContainText("Opened");
+	await expect(A.page.locator(".onetime-cover")).toContainText("Opened");
+	expect([...A.errors, ...B.errors]).toEqual([]);
+	// the reader leaves: gone for both
+	await B.context.close();
+	await expect(A.page.locator(".onetime-cover")).toHaveCount(0, { timeout: 15_000 });
+});
+
+test("a voice message: recorded, sent with its waveform, played on the other side, and its sender sees it was listened to", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	const A = await open(browser, ann!, { permissions: ["microphone"] });
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	// cancelled: nothing is sent
+	await A.page.click("button.mic-btn");
+	await A.page.locator(".voice-recording").waitFor();
+	await A.page.click("button.voice-cancel");
+	await expect(A.page.locator(".voice-recording")).toHaveCount(0);
+
+	await A.page.click("button.mic-btn");
+	await expect(A.page.locator(".voice-rec-time")).toHaveText("0:01", { timeout: 5000 });
+	await A.page.waitForTimeout(600);
+	await A.page.click("button.voice-send");
+
+	const voice = B.page.locator(".chat-message .voice-player");
+	await expect(voice).toBeVisible();
+	await expect(voice.locator(".voice-time")).toHaveText(/^0:0[12]$/);
+	await expect(voice.locator(".voice-unheard")).toHaveCount(1);
+	await expect(A.page.locator(".chat-message .voice-player .voice-unheard"), "not listened to yet").toHaveCount(1);
+	const row = (await ann!.db<{ kind: string; meta: string | null }[]>("attachment", "findMany", { where: { conversationId: ab } }))[0]!;
+	expect(row.kind).toBe("voice");
+	expect((await ann!.db<{ kind: string }[]>("message", "findMany", { where: { conversationId: ab } }))[0]!.kind).toBe("voice");
+	await expect(B.page.getByText("🎤 Voice message").first()).toBeVisible();
+
+	await voice.locator("button.voice-play").click();
+	await expect(voice.locator("button.voice-play[aria-label='Pause'], button.voice-play[aria-label='Play voice message']")).toHaveCount(1);
+	await expect(A.page.locator(".chat-message .voice-player .voice-unheard"), "listened to").toHaveCount(0);
+	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("a video: its poster and length taken on the device, shown with them on the other side, played streaming; a one-time one is only its cover", async ({ browser }) => {
+	const clip = readFileSync(new URL("./fixtures/clip.webm", import.meta.url));
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept*='video']").setInputFiles({ name: "clip.webm", mimeType: "video/webm", buffer: clip });
+	await expect(A.page.locator(".attach-item.photo img")).toBeVisible();
+	await expect(A.page.locator(".attach-item .attach-video")).toBeVisible();
+	await A.page.fill("textarea.message-input", "watch this");
+	await A.page.locator("button.send-btn").click();
+
+	const video = B.page.locator(".chat-message", { hasText: "watch this" }).locator(".msg-video");
+	await expect(video.locator("img")).toBeVisible();
+	await expect(video.locator(".video-length")).toContainText("0:02");
+	const row = (await ann!.db<{ id: number; kind: string; thumbKey: string | null }[]>("attachment", "findMany", { where: { conversationId: ab } }))[0]!;
+	expect([row.kind, row.thumbKey !== null]).toEqual(["video", true]);
+	await expect(B.page.getByText("🎬 watch this").first()).toBeVisible();
+
+	await video.click();
+	const player = B.page.locator(".media-viewer video");
+	await expect(player).toBeVisible();
+	await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2);
+	await B.page.keyboard.press("Escape");
+	await expect(B.page.locator(".media-viewer")).toHaveCount(0);
+
+	// one-time
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept*='video']").setInputFiles({ name: "once.webm", mimeType: "video/webm", buffer: clip });
+	await A.page.locator(".attach-item .attach-video").waitFor();
+	await A.page.locator("button.send-btn").click({ button: "right" });
+	await A.page.locator(".onetime-trigger-btn[aria-label='One-time message']").click();
+	await A.page.locator("button.send-btn").click();
+	const cover = B.page.locator("button.onetime-cover", { hasText: "Video · tap to play" });
+	await expect(cover).toBeVisible();
+	await cover.click();
+	await expect(B.page.locator(".media-viewer.onetime video")).toBeVisible();
+	await expect(B.page.locator(".media-viewer button[aria-label='Save']")).toHaveCount(0);
+	await B.page.keyboard.press("Escape");
+	await expect(A.page.locator(".onetime-cover")).toContainText("Opened");
+	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("a song: its title, artist and cover read on the device; the player under the header, with the equalizer, pulled down to its glowing cover; it plays on in other chats", async ({ browser }) => {
+	const song = readFileSync(new URL("./fixtures/song.mp3", import.meta.url));
+	const [ann, ben, cara] = await people("Ann", "Ben", "Cara");
+	await connect(ann!, ben!);
+	await connect(ben!, cara!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept*='audio']").setInputFiles({ name: "track01.mp3", mimeType: "audio/mpeg", buffer: song });
+	await expect(A.page.locator(".attach-item .attach-file-name")).toHaveText("Night Drive");
+	await expect(A.page.locator(".attach-item .attach-song-cover")).toBeVisible();
+	await A.page.locator("button.send-btn").click();
+
+	const card = B.page.locator(".chat-message .song-card");
+	await expect(card.locator(".song-title")).toHaveText("Night Drive");
+	await expect(card.locator(".song-artist")).toContainText("Rivo Band");
+	await expect(card.locator(".song-cover img")).toBeVisible();
+	await expect(B.page.getByText("🎵 Audio").first()).toBeVisible();
+
+	// played: the bar under the header, joined to it
+	await card.locator("button.song-play").click();
+	const bar = B.page.locator(".chat-section .music-bar");
+	await expect(bar.locator(".music-title")).toHaveText("Night Drive");
+	await expect(B.page.locator(".chat-header.chat-header-radius-top")).toHaveCount(1);
+	await expect(card.locator(".song-eq")).toBeVisible();
+	await expect.poll(async () => (await B.page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".music-row .equalizer span")].some((s) => s.style.transform !== "" && s.style.transform !== "scaleY(0.180)")))).toBe(true);
+	// pulled down: the cover, glowing in its own color
+	await bar.locator("button.music-open").click();
+	await expect(bar.locator(".music-cover-big")).toBeVisible();
+	await expect.poll(() => bar.locator(".music-cover-glow").evaluate((e) => getComputedStyle(e).backgroundColor)).toMatch(/^rgb\(/);
+	// its sender sees it was listened to
+	await expect.poll(async () => (await ann!.db<{ playedAt: string | null }[]>("message", "findMany", { where: { kind: "audio", senderId: ann!.me.id } }))[0]?.playedAt ?? null).not.toBeNull();
+
+	// it plays on in another chat, the bar there too; closed, it stops
+	await openChat(B.page, "Cara");
+	await expect(B.page.locator(".chat-section .music-bar .music-row .music-title")).toHaveText("Night Drive");
+	await expect(B.page.locator(".chat-section .music-expanded"), "folded again").toHaveCount(0);
+	await B.page.locator(".chat-section .music-bar button.music-close").click();
+	await expect(B.page.locator(".music-bar")).toHaveCount(0);
+	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("an album: photos and a video picked together go as one message in rows; opened, a way through all of them; files dropped on the chat are picked too", async ({ browser }) => {
+	const clip = readFileSync(new URL("./fixtures/clip.webm", import.meta.url));
+	const photo = (color: string) => sharp({ create: { width: 800, height: 600, channels: 3, background: color } }).jpeg().toBuffer();
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept*='video']").setInputFiles([
+		{ name: "a.jpg", mimeType: "image/jpeg", buffer: await photo("#e33") },
+		{ name: "b.jpg", mimeType: "image/jpeg", buffer: await photo("#3e3") },
+		{ name: "c.webm", mimeType: "video/webm", buffer: clip },
+	]);
+	await expect(A.page.locator(".attach-item.photo")).toHaveCount(3);
+	// one more, dropped onto the chat
+	const jpeg = (await photo("#33e")).toString("base64");
+	await A.page.evaluate((b64) => {
+		const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+		const dt = new DataTransfer();
+		dt.items.add(new File([bytes], "dropped.jpg", { type: "image/jpeg" }));
+		const target = document.querySelector(".chat-section .chat")!;
+		for (const type of ["dragenter", "dragover", "drop"]) target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+	}, jpeg);
+	await expect(A.page.locator(".attach-item.photo")).toHaveCount(4);
+	await expect(A.page.locator(".drop-overlay")).toHaveCount(0);
+	await A.page.fill("textarea.message-input", "our trip");
+	await A.page.locator("button.send-btn").click();
+
+	const album = B.page.locator(".chat-message", { hasText: "our trip" }).locator(".msg-album");
+	await expect(album.locator(".album-cell")).toHaveCount(4);
+	await expect(album.locator(".album-row")).toHaveCount(2);
+	await expect(album.locator(".album-cell img")).toHaveCount(4);
+	await expect(B.page.locator(".chat-message .msg-album"), "one message").toHaveCount(1);
+	const msgs = await ann!.db<{ kind: string }[]>("message", "findMany", { where: { conversationId: ab } });
+	expect(msgs.map((m) => m.kind)).toEqual(["album"]);
+	await expect(B.page.getByText("🖼 our trip").first()).toBeVisible();
+
+	await album.locator(".album-cell").nth(1).click();
+	await expect(B.page.locator(".media-viewer-count")).toHaveText("2 / 4");
+	await B.page.click(".media-viewer-next");
+	await expect(B.page.locator(".media-viewer-count")).toHaveText("3 / 4");
+	await expect(B.page.locator(".media-viewer video")).toBeVisible();
+	await B.page.keyboard.press("ArrowRight");
+	await expect(B.page.locator(".media-viewer-count")).toHaveText("4 / 4");
+	await expect(B.page.locator(".media-viewer img")).toBeVisible();
+	await B.page.keyboard.press("Escape");
+	await expect(B.page.locator(".media-viewer")).toHaveCount(0);
+	expect([...A.errors, ...B.errors]).toEqual([]);
+});

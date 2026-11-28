@@ -9,6 +9,7 @@ import { clock, dateAtTime } from "../../../shared/lib/time";
 import { Icons } from "../../../shared/ui/icons";
 import { isRevealed, markRevealed } from "../../services/capsules";
 import type { BubbleData } from "./bubbleData";
+import { MessageMedia } from "./MessageMedia";
 
 const LONG_PRESS_MS = 500;
 const SWIPE_REPLY_PX = 100;
@@ -275,6 +276,8 @@ export const MessageBubble = memo(function MessageBubble({
 	};
 
 	const progress = Math.min(swipeX / SWIPE_REPLY_PX, 1);
+	// (a sealed capsule's recipient gets no file: it shows as any capsule)
+	const hasMedia = !lockedView && data.kind !== "text" && (!!data.attachment || !!data.uploads);
 	const classes = [
 		"chat-message",
 		data.mine ? "outgoing" : "incoming",
@@ -284,6 +287,7 @@ export const MessageBubble = memo(function MessageBubble({
 		lockedView && "capsule-locked",
 		selected && "selected",
 		data.reactions.length > 0 && "has-reaction",
+		hasMedia && "has-media",
 		highlighted && (data.mine ? "highlight-outgoing-reply" : "highlight-incoming-reply"),
 		fading && "fading-slow",
 		vanishing && "vanishing",
@@ -359,7 +363,11 @@ export const MessageBubble = memo(function MessageBubble({
 					className={reveal === "fade" ? "capsule-reveal" : undefined}
 				/>
 			) : (
-				<MessageText text={data.text ?? ""} plain={passive} />
+				<>
+					{hasMedia && <MessageMedia data={data} passive={passive} />}
+					{/* (a file without a caption has no text under it) */}
+					{(!hasMedia || !!data.text) && <MessageText text={data.text ?? ""} plain={passive} className={hasMedia ? "media-caption" : undefined} />}
+				</>
 			)}
 			<span className="chat-message-meta">
 				{data.mine && pinIcon}

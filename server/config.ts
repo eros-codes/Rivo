@@ -2,6 +2,8 @@
 // app must know too, like a message's length, are not settings: they are in
 // shared/limits.ts.)
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { BATCH_MAX, MESSAGE_MAX_LENGTH } from "../shared/limits.ts";
 
 const num = (name: string, fallback: number): number => {
@@ -97,6 +99,20 @@ export const config = {
 		maxLength: MESSAGE_MAX_LENGTH,
 		pinLimit: 20,
 		batchMax: BATCH_MAX,
+	},
+	// attachments (server/services/media.ts). Not in public/: every file is
+	// served by a route that checks who asks. Not backed up (only the database).
+	media: {
+		dir: resolve(process.env.MEDIA_DIR || fileURLToPath(new URL("../storage/media", import.meta.url))),
+		// uploads are refused once the disk would be fuller than this (percent).
+		// 85 on a server; on a developer's computer (often a fuller disk, and
+		// nothing to protect) only a really full disk stops them
+		diskMaxPercent: Math.min(100, Math.max(1, num("MEDIA_DISK_MAX_PERCENT", isProd ? 85 : 99))),
+		// an upload not sent in a message within this time is deleted
+		unsentTtlMs: num("MEDIA_UNSENT_TTL_MS", 60 * 60 * 1000),
+		cleanupEveryMs: Math.max(1000, num("MEDIA_CLEANUP_INTERVAL_MS", 15 * 60 * 1000)),
+		// uploads one person may have unfinished or unsent at once
+		maxOpenUploads: 10,
 	},
 	sentryDsn: process.env.SENTRY_DSN || "",
 };

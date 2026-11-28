@@ -37,6 +37,8 @@ export interface ServerEvents {
 	};
 	"message:seen": { conversationId: number; messageIds: number[]; seenBy: number };
 	"message:onetime-deleted": { conversationId: number; messageIds: number[] };
+	/** the recipient played / opened a file (a voice message listened to, a one-time picture opened) */
+	"message:played": { messageId: number; conversationId: number; playedAt: string; updatedAt: string };
 	"message:capsule:opened": {
 		messageId: number;
 		conversationId: number;
@@ -110,6 +112,10 @@ export interface SendPayload {
 	replyToId?: number;
 	/** a forward: the server copies this message's text and author */
 	forwardOf?: number;
+	/** a finished upload of the sender's (the text is then its caption, and may be empty) */
+	attachmentId?: number;
+	/** an album: several (photos / videos), in order */
+	attachmentIds?: number[];
 	isOneTime?: boolean;
 	isTimeCapsule?: boolean;
 	scheduledFor?: string;

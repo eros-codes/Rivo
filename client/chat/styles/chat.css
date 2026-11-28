@@ -32,7 +32,9 @@
 	padding-top: 1.5rem;
 	padding-bottom: 4rem;
 	margin-top: -1rem;
-	transition: padding 0.2s ease;
+	/* (no transition on padding: MessageList sets the bottom one to the message
+	   box's height and keeps the newest message just above it; growing slowly,
+	   it would slide the newest message under the box) */
 	flex: 1;
 	min-height: 0;
 	/* the app keeps the reading position itself when older messages load */

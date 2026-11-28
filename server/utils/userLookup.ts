@@ -7,6 +7,24 @@ export function normalizeEmail(email: unknown): string {
 	return String(email || "").toLowerCase().trim();
 }
 
+const GMAIL = new Set(["gmail.com", "googlemail.com"]);
+
+/**
+ * The mailbox an address reaches: one account per mailbox. Gmail ignores
+ * dots and anything after a "+" before the @ (a.rvin@gmail.com,
+ * arvin+2@gmail.com and arvin@googlemail.com are all arvin@gmail.com), so
+ * there they are dropped. Other providers keep them: there "a.b" and "ab" can
+ * be two different people. (The same rule backfilled the column in
+ * prisma/migrations/20261126090000_user_email_key.)
+ */
+export function emailKey(email: unknown): string {
+	const e = normalizeEmail(email);
+	const at = e.lastIndexOf("@");
+	if (at < 1 || !GMAIL.has(e.slice(at + 1))) return e;
+	const local = e.slice(0, at).split("+")[0]!.replaceAll(".", "");
+	return local ? `${local}@gmail.com` : e;
+}
+
 export function normalizeUsername(username: unknown): string {
 	return String(username || "").trim().replace(/^@/, "");
 }
@@ -19,12 +37,11 @@ export async function findUserByUsername(username: unknown, where: Prisma.UserWh
 	return prisma.user.findFirst({ where: { ...where, username: { equals: u, mode: "insensitive" } } });
 }
 
+/** The account of a mailbox: "a.rvin@gmail.com" finds the one signed up as "arvin@gmail.com". */
 export async function findUserByEmail(email: unknown, where: Prisma.UserWhereInput = {}) {
-	const e = normalizeEmail(email);
-	if (!e) return null;
-	const exact = await prisma.user.findFirst({ where: { ...where, email: e } });
-	if (exact) return exact;
-	return prisma.user.findFirst({ where: { ...where, email: { equals: e, mode: "insensitive" } } });
+	const key = emailKey(email);
+	if (!key) return null;
+	return prisma.user.findFirst({ where: { ...where, emailKey: key } });
 }
 
 /** Email when it contains "@", username otherwise (usernames cannot contain "@"). */
@@ -47,9 +64,10 @@ export async function isUsernameTaken(username: unknown, exceptUserId: number | 
 	return !!found;
 }
 
+/** Whether the mailbox already has an account (whichever way its address is written). */
 export async function isEmailTaken(email: unknown): Promise<boolean> {
-	const e = normalizeEmail(email);
-	if (!e) return false;
-	const found = await prisma.user.findFirst({ where: { email: { equals: e, mode: "insensitive" } }, select: { id: true } });
+	const key = emailKey(email);
+	if (!key) return false;
+	const found = await prisma.user.findFirst({ where: { emailKey: key }, select: { id: true } });
 	return !!found;
 }

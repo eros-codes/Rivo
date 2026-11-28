@@ -7,13 +7,16 @@ import { config } from "../config.ts";
 import { generateDEK, encryptMessage, sealText, wrapDEK } from "../utils/encryption.ts";
 import type { DeleteMessagesData, EditMessageData, ForwardMessagesData, MarkSeenData, ReactData, SendMessageData } from "../../shared/schemas/messages.ts";
 import { CAPSULE_MAX_DELAY_MS, CAPSULE_MIN_DELAY_MS } from "../../shared/limits.ts";
-import { decryptAux, decryptBody, isCapsuleLocked, serializeMessage, type StoredMessage } from "../utils/messageView.ts";
+import { decryptAux, decryptBody, isCapsuleLocked, MESSAGE_INCLUDE, serializeMessage, type StoredMessage } from "../utils/messageView.ts";
+import { type AttachmentRow, copyAttachment, dropFilesOfDeleted, MissingFile, roomFor } from "./media.ts";
+import { storedSize } from "../utils/mediaCrypto.ts";
+import { ALBUM_KINDS, type MediaKind } from "../../shared/media.ts";
 import { blockState, getMembersCached, getRecipientsCached, isMember, invalidateConversation, type Recipient } from "./caches.ts";
 import { deliverToConversation, emitToUser, hasVisibleSocket, isUserViewing } from "../realtime/registry.ts";
 import { emitContactUpsert } from "./contacts.ts";
 import { log } from "../utils/logger.ts";
 import { iso } from "../utils/wire.ts";
-import type { Deleted, Edited, Forwarded, Pinned, Reacted, Seen } from "../../shared/api.ts";
+import type { Deleted, Edited, Forwarded, MessageKind, Pinned, Reacted, Seen } from "../../shared/api.ts";
 import { codeOf, messageOf } from "../utils/errors.ts";
 
 /** Who acts: the user, and the device when it came over the socket (it gets the answer, not the event). */
@@ -68,6 +71,22 @@ export const DELETED = {
 	forwardedText: null,
 };
 
+/** What a file is called where its caption would go (a quote, a notification) when it has none. */
+const KIND_LABEL: Record<Exclude<MessageKind, "text">, string> = {
+	voice: "🎤 Voice message",
+	image: "📷 Photo",
+	video: "🎬 Video",
+	file: "📎 File",
+	audio: "🎵 Audio",
+	album: "🖼 Album",
+};
+export function kindLabel(kind: string): string | null {
+	return kind in KIND_LABEL ? KIND_LABEL[kind as keyof typeof KIND_LABEL] : null;
+}
+
+const INVALID_ATTACHMENT = "Invalid attachment";
+const NOT_FORWARDABLE = "This message can't be forwarded";
+
 function cleanText(v: unknown): string | null {
 	return typeof v === "string" && v.trim() ? v.trim().slice(0, MAX_LEN) : null;
 }
@@ -101,7 +120,7 @@ function restoreContactRow(convId: number, ownerId: number, contactId: number): 
 }
 
 /** The error for acting in a chat where either person has blocked the other, or null. */
-async function blockedError(convId: number, userId: number): Promise<string | null> {
+export async function blockedError(convId: number, userId: number): Promise<string | null> {
 	const { blockedByMe, blockedByOther } = blockState(await getRecipientsCached(convId), userId);
 	if (blockedByMe) return ERR.blockedByMe;
 	if (blockedByOther) return ERR.blockedByOther;
@@ -118,6 +137,11 @@ export type SendInput = SendMessageData;
 interface Prepared {
 	convId: number;
 	text: string;
+	kind: MessageKind;
+	/** the sender's finished uploads, to go into this message (in order) */
+	attachments: AttachmentRow[];
+	/** a forward's files, copied when the message is stored */
+	copyFrom: AttachmentRow[];
 	clientId: string | null;
 	isOneTime: boolean;
 	isTimeCapsule: boolean;
@@ -140,6 +164,9 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 	const { conversationId: convId, forwardOf, isOneTime, isTimeCapsule, clientId, replyToId } = data;
 	// (a forward's text and author come from the message it copies)
 	let text = data.text;
+	let kind: MessageKind = "text";
+	let attachments: AttachmentRow[] = [];
+	let copyFrom: AttachmentRow[] = [];
 
 	let scheduledFor: Date | null = null;
 	if (isTimeCapsule && data.scheduledFor) {
@@ -178,14 +205,39 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		}
 	}
 
+	if (data.attachmentIds.length > 0) {
+		const ids = data.attachmentIds;
+		const rows = await prisma.attachment.findMany({ where: { id: { in: ids } } });
+		const retryOf = clientId ? ((await existingByClientId(actor.userId, clientId))?.id ?? null) : null;
+		for (const id of ids) {
+			const row = rows.find((r) => r.id === id);
+			// the sender's own finished upload, for this chat, not in a message yet
+			// (or already in this very message: a retry of a send that got through)
+			const mine = row && row.uploaderId === actor.userId && row.conversationId === convId && row.status === "ready";
+			const free = row && (row.messageId === null || (retryOf !== null && row.messageId === retryOf));
+			if (!row || !mine || !free) return { error: INVALID_ATTACHMENT };
+			attachments.push(row);
+		}
+		// several: an album, of photos and videos only
+		if (attachments.length > 1 && attachments.some((a) => !ALBUM_KINDS.includes(a.kind as MediaKind))) return { error: "Only photos and videos go in an album" };
+		kind = attachments.length > 1 ? "album" : (attachments[0]!.kind as MessageKind);
+	}
+
 	let forwardedFrom: string | null = null;
 	if (forwardOf) {
-		const src = await prisma.message.findUnique({ where: { id: forwardOf }, include: { sender: { select: { name: true } } } });
+		const src = await prisma.message.findUnique({ where: { id: forwardOf }, include: { sender: { select: { name: true } }, attachments: true } });
 		// someone else's one-time message or sealed capsule is not theirs to pass on
 		const unavailable =
 			!src || src.isDeleted || (src.senderId !== actor.userId && (src.isOneTime || isCapsuleLocked(src))) || !(await isMember(src.conversationId, actor.userId));
 		const body = unavailable ? null : decryptBody(src);
-		if (!src || !body?.ok || !body.text.trim()) return { error: "This message can't be forwarded" };
+		if (!src || !body?.ok) return { error: NOT_FORWARDABLE };
+		if (src.kind !== "text") {
+			// its files go with its caption (which may be empty)
+			const files = [...src.attachments].sort((a, b) => a.position - b.position);
+			if (files.length === 0 || files.some((f) => f.status !== "ready")) return { error: NOT_FORWARDABLE };
+			copyFrom = files;
+			kind = src.kind as MessageKind;
+		} else if (!body.text.trim()) return { error: NOT_FORWARDABLE };
 		text = body.text.trim().slice(0, MAX_LEN);
 		// a forward of a forward still names the original author
 		forwardedFrom = (src.forwardedFrom || src.sender?.name || "Unknown").slice(0, 100);
@@ -206,13 +258,17 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		const hidden = target.isDeleted || target.isOneTime || (isCapsuleLocked(target) && target.senderId !== actor.userId);
 		if (!hidden) {
 			const body = decryptBody(target);
-			if (body.ok) replyToText = cleanText(body.text);
+			// a file without a caption is quoted by what it is
+			if (body.ok) replyToText = cleanText(body.text) ?? kindLabel(target.kind);
 		}
 	}
 
 	return {
 		convId,
 		text,
+		kind,
+		attachments,
+		copyFrom,
 		clientId,
 		isOneTime,
 		isTimeCapsule,
@@ -237,7 +293,7 @@ async function existingByClientId(senderId: number, clientId: string | null) {
 	if (!clientId) return null;
 	return prisma.message.findUnique({
 		where: { senderId_clientId: { senderId, clientId } },
-		include: { reactions: { select: { userId: true, emoji: true } } },
+		include: MESSAGE_INCLUDE,
 	});
 }
 
@@ -245,36 +301,64 @@ async function existingByClientId(senderId: number, clientId: string | null) {
 /** What a send answers. */
 export type SendResult = Fail | { success: true; duplicate?: true; message: MessageView };
 
+class AttachmentTaken extends Error {}
+
 async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 	// a retry of a message that is already stored gets the stored one back
 	const before = await existingByClientId(actor.userId, p.clientId);
 	if (before) return { success: true, duplicate: true, message: serializeFor(before, actor.userId, p.replyToSenderId) };
 
+	// a forward's files are copied first (their own keys, their own files)
+	let files = p.attachments;
+	if (p.copyFrom.length > 0) {
+		const bytes = p.copyFrom.reduce((sum, f) => sum + storedSize(f.size), 0);
+		if (!(await roomFor(bytes))) return { error: "Storage is full, try again later" };
+		const copies: AttachmentRow[] = [];
+		try {
+			for (const f of p.copyFrom) copies.push(await copyAttachment(f, actor.userId, p.convId));
+		} catch (e) {
+			// (the copies made so far are unsent uploads: the cleanup takes them)
+			if (e instanceof MissingFile) return { error: NOT_FORWARDABLE };
+			throw e;
+		}
+		files = copies;
+	}
+
 	const dek = generateDEK();
 	const body = encryptMessage(p.text, dek);
 	let created: Message;
 	try {
-		created = await prisma.message.create({
-			data: {
-				conversationId: p.convId,
-				senderId: actor.userId,
-				ciphertext: body.ciphertext,
-				iv: body.iv,
-				auth_tag: body.authTag,
-				wrapped_dek: wrapDEK(dek, ACTIVE_KEY_ID),
-				key_id: ACTIVE_KEY_ID,
-				clientId: p.clientId,
-				isOneTime: p.isOneTime,
-				isTimeCapsule: p.isTimeCapsule,
-				scheduledFor: p.scheduledFor,
-				replyToId: p.replyToId,
-				replyToName: p.replyToName,
-				replyToText: p.replyToText ? sealText(p.replyToText, dek) : null,
-				forwardedFrom: p.forwardedFrom,
-				forwardedText: p.forwardedText ? sealText(p.forwardedText, dek) : null,
-			},
+		created = await prisma.$transaction(async (tx) => {
+			const row = await tx.message.create({
+				data: {
+					kind: p.kind,
+					conversationId: p.convId,
+					senderId: actor.userId,
+					ciphertext: body.ciphertext,
+					iv: body.iv,
+					auth_tag: body.authTag,
+					wrapped_dek: wrapDEK(dek, ACTIVE_KEY_ID),
+					key_id: ACTIVE_KEY_ID,
+					clientId: p.clientId,
+					isOneTime: p.isOneTime,
+					isTimeCapsule: p.isTimeCapsule,
+					scheduledFor: p.scheduledFor,
+					replyToId: p.replyToId,
+					replyToName: p.replyToName,
+					replyToText: p.replyToText ? sealText(p.replyToText, dek) : null,
+					forwardedFrom: p.forwardedFrom,
+					forwardedText: p.forwardedText ? sealText(p.forwardedText, dek) : null,
+				},
+			});
+			for (const [position, file] of files.entries()) {
+				// only if it is still the sender's and in no message (two sends of one upload: one wins)
+				const { count } = await tx.attachment.updateMany({ where: { id: file.id, uploaderId: actor.userId, messageId: null }, data: { messageId: row.id, position } });
+				if (count !== 1) throw new AttachmentTaken();
+			}
+			return row;
 		});
 	} catch (e) {
+		if (e instanceof AttachmentTaken) return { error: INVALID_ATTACHMENT };
 		if (codeOf(e) === "P2002" && p.clientId) {
 			// the same message arrived twice at the same moment
 			const existing = await existingByClientId(actor.userId, p.clientId);
@@ -282,7 +366,10 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 		}
 		throw e;
 	}
-	const message = Object.assign(created, { reactions: [] as { userId: number; emoji: string }[] });
+	const message: StoredMessage = Object.assign(created, {
+		reactions: [] as { userId: number; emoji: string }[],
+		attachments: files.map((f, position) => ({ ...f, messageId: created.id, position })),
+	});
 
 	await prisma.conversation.update({ where: { id: p.convId }, data: { lastMessageAt: message.createdAt } });
 
@@ -324,7 +411,13 @@ function notifyRecipients(actor: Actor, p: Prepared, message: Message): void {
 			push
 				.sendNotificationToUser(uid, {
 					title: r.nickname || sender?.name || "New message",
-					body: locked ? "Sent you a time capsule 🔒" : p.isOneTime ? "Sent you a one-time message" : p.text.slice(0, 120),
+					body: locked
+						? "Sent you a time capsule 🔒"
+						: p.isOneTime
+							? "Sent you a one-time message"
+							: p.kind === "text"
+								? p.text.slice(0, 120)
+								: [kindLabel(p.kind), p.text.slice(0, 100)].filter(Boolean).join(": "),
 					data: { conversationId: p.convId, url: `/chat/?conversationId=${p.convId}` },
 					tag: `conversation-${p.convId}`,
 				})
@@ -359,6 +452,8 @@ export async function forwardMessagesAs(
 		const result = await sendMessageAs(actor, {
 			conversationId,
 			forwardOf: item.forwardOf,
+			attachmentId: null,
+			attachmentIds: [],
 			clientId,
 			text: "",
 			isOneTime: false,
@@ -451,6 +546,8 @@ export async function deleteMessagesAs(actor: Actor, { messageIds: ids }: Delete
 		const now = new Date();
 		// a deleted message keeps no content
 		await prisma.message.updateMany({ where: { id: { in: live.map((m) => m.id) } }, data: { ...DELETED, updatedAt: now } });
+		// and no file
+		await dropFilesOfDeleted({ id: { in: live.map((m) => m.id) } });
 
 		const byConv = new Map<number, Message[]>();
 		for (const m of live) {
@@ -611,16 +708,62 @@ export async function markSeenAs(actor: Actor, { conversationId: convId, upToId:
 export async function cleanupSeenOneTime(userId: number, convId: number): Promise<void> {
 	try {
 		const seen = await prisma.message.findMany({
-			where: { conversationId: convId, isOneTime: true, isSeen: true, isDeleted: false, senderId: { not: userId } },
+			where: {
+				conversationId: convId,
+				isOneTime: true,
+				isDeleted: false,
+				senderId: { not: userId },
+				// a text once seen; a file once opened (seeing it in the chat is only its cover)
+				OR: [
+					{ kind: "text", isSeen: true },
+					{ kind: { not: "text" }, playedAt: { not: null } },
+				],
+			},
 			select: { id: true },
 		});
 		if (seen.length === 0) return;
 		const ids = seen.map((m) => m.id);
 		await prisma.message.updateMany({ where: { id: { in: ids } }, data: { ...DELETED, updatedAt: new Date() } });
+		await dropFilesOfDeleted({ id: { in: ids } });
 		await deliverToConversation(convId, "message:onetime-deleted", { conversationId: convId, messageIds: ids });
 	} catch (e) {
 		log.error("one-time cleanup failed", messageOf(e) || e);
 	}
+}
+
+/**
+ * The recipient played or opened a message's file (a voice message listened
+ * to, a one-time picture opened): its sender sees it. Once only; the time
+ * of the first.
+ */
+export async function markPlayedAs(actor: Actor, { messageId }: { messageId: number }): Promise<Result<{ playedAt: string }>> {
+	try {
+		const m = await prisma.message.findUnique({
+			where: { id: messageId },
+			select: { id: true, conversationId: true, senderId: true, kind: true, isDeleted: true, playedAt: true, isTimeCapsule: true, openedAt: true, scheduledFor: true },
+		});
+		if (!m || m.isDeleted || !(await isMember(m.conversationId, actor.userId))) return { error: ERR.notFound };
+		// only a file, only its recipient, never a sealed capsule
+		if (m.kind === "text" || m.senderId === actor.userId || isCapsuleLocked(m)) return { error: ERR.invalid };
+		const playedAt = await setPlayed(m);
+		return { success: true, playedAt: iso(playedAt) };
+	} catch (e) {
+		log.error("played failed", e);
+		return { error: ERR.server };
+	}
+}
+
+/** Sets playedAt (once) and tells the chat; the time it has. */
+export async function setPlayed(m: { id: number; conversationId: number; playedAt: Date | null }): Promise<Date> {
+	if (m.playedAt) return m.playedAt;
+	const now = new Date();
+	const { count } = await prisma.message.updateMany({ where: { id: m.id, playedAt: null }, data: { playedAt: now, updatedAt: now } });
+	if (count === 0) {
+		const row = await prisma.message.findUnique({ where: { id: m.id }, select: { playedAt: true } });
+		return row?.playedAt ?? now;
+	}
+	await deliverToConversation(m.conversationId, "message:played", { messageId: m.id, conversationId: m.conversationId, playedAt: iso(now), updatedAt: iso(now) });
+	return now;
 }
 
 /** Clears a whole conversation for both people. */
@@ -633,6 +776,7 @@ export async function clearConversation(userId: number, convId: number, { upToId
 	const newest = await prisma.message.findFirst({ where, orderBy: { id: "desc" }, select: { id: true } });
 	if (!newest) return { success: true, upToId: null };
 	await prisma.message.updateMany({ where: { ...where, id: { lte: newest.id } }, data: { ...DELETED, updatedAt: new Date() } });
+	await dropFilesOfDeleted({ conversationId: convId, id: { lte: newest.id } });
 	// newer messages (if any) stay, and so do their unread counts
 	await recomputeUnread(convId);
 	await deliverToConversation(convId, "messages:bulk-deleted", { conversationId: convId, upToId: newest.id });

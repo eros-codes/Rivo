@@ -27,7 +27,7 @@ export interface Reply<T> {
 	headers: Headers;
 }
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 type EndpointOf<M extends Method> = Extract<Endpoint, `${M} ${string}`>;
 /** An answer the test did not type: an error ({ error }), or a body read loosely. */
 type Loose = any;
@@ -67,7 +67,8 @@ export class Api {
 	}
 	/**
 	 * Any request, answered loosely (`X-CSRF-Token` in `headers` replaces the
-	 * real one). A FormData body goes as a multipart form, anything else as JSON.
+	 * real one). A FormData body goes as a multipart form, bytes (a Buffer /
+	 * Uint8Array) as application/octet-stream, anything else as JSON.
 	 */
 	async req(method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<Reply<Loose>> {
 		const headers: Record<string, string> = { "User-Agent": this.userAgent, ...extraHeaders };
@@ -77,10 +78,13 @@ export class Api {
 			const t = this.csrf();
 			if (t) headers["X-CSRF-Token"] = t;
 		}
-		let payload: string | FormData | undefined;
+		let payload: string | FormData | Blob | undefined;
 		if (body instanceof FormData) {
 			// (fetch writes the Content-Type, with the form's boundary)
 			payload = body;
+		} else if (body instanceof Uint8Array) {
+			headers["Content-Type"] ??= "application/octet-stream";
+			payload = new Blob([new Uint8Array(body)]);
 		} else if (body !== undefined) {
 			headers["Content-Type"] = "application/json";
 			payload = JSON.stringify(body);
@@ -104,6 +108,14 @@ export class Api {
 	}
 	patch<E extends EndpointOf<"PATCH"> = never>(path: string, body?: BodyOf<E>, headers?: Record<string, string>): Promise<Reply<DataOf<E>>> {
 		return this.req("PATCH", path, body ?? {}, headers);
+	}
+	put<E extends EndpointOf<"PUT"> = never>(path: string, body?: BodyOf<E>, headers?: Record<string, string>): Promise<Reply<DataOf<E>>> {
+		return this.req("PUT", path, body, headers);
+	}
+	/** Bytes of a file (GET), with its status and headers. */
+	async bytes(path: string, headers: Record<string, string> = {}): Promise<{ status: number; body: Buffer; headers: Headers }> {
+		const res = await fetch(this.base + path, { headers: { "User-Agent": this.userAgent, Cookie: this.cookieHeader(), ...headers }, redirect: "manual" });
+		return { status: res.status, body: Buffer.from(await res.arrayBuffer()), headers: res.headers };
 	}
 	del<E extends EndpointOf<"DELETE"> = never>(path: string, body?: BodyOf<E>, headers?: Record<string, string>): Promise<Reply<DataOf<E>>> {
 		return this.req("DELETE", path, body, headers);

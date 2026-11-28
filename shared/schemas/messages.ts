@@ -1,6 +1,7 @@
 // What a client may ask of messages, over the socket or REST (both go through
 // the same schema and the same service).
 import { z } from "zod";
+import { ALBUM_MAX } from "../media.ts";
 import { BATCH_MAX, EMOJI_MAX_LENGTH, MESSAGE_MAX_LENGTH, MESSAGE_SEARCH_MAX } from "../limits.ts";
 import { clientId, flag, id, nullableId, optionalId, toId, trimmed } from "./common.ts";
 
@@ -21,13 +22,18 @@ function capsuleDate(v: string | number | null | undefined): Date | null | undef
 
 /**
  * A new message, or a forward of one (`forwardOf`: the server copies that
- * message's text and author, so `text` is not needed). `replyToId` is quoted
- * by the server from the message itself.
+ * message's text, file and author, so `text` is not needed). `replyToId` is
+ * quoted by the server from the message itself. `attachmentId`: a finished
+ * upload of the sender's (/api/attachments) for this chat; `text` is then its
+ * caption and may be empty.
  */
 export const SendMessage = z
 	.object({
 		conversationId: id("Invalid conversationId"),
 		forwardOf: nullableId("Invalid forwardOf"),
+		attachmentId: nullableId("Invalid attachmentId"),
+		/** an album: several finished uploads (photos / videos), in order */
+		attachmentIds: z.array(id("Invalid attachmentIds"), { error: "Invalid attachmentIds" }).max(ALBUM_MAX, { error: "Invalid attachmentIds" }).nullish(),
 		text: trimmed(INVALID),
 		isOneTime: flag,
 		isTimeCapsule: flag,
@@ -37,7 +43,13 @@ export const SendMessage = z
 	})
 	.superRefine((m, ctx) => {
 		const fail = (message: string) => ctx.addIssue({ code: "custom", message });
-		if (!m.forwardOf && (!m.text || m.text.length > MESSAGE_MAX_LENGTH)) return fail(INVALID);
+		if (m.text.length > MESSAGE_MAX_LENGTH) return fail(INVALID);
+		const files = m.attachmentIds?.length ? m.attachmentIds : [];
+		if (files.length && m.attachmentId) return fail(INVALID);
+		if (new Set(files).size !== files.length) return fail("Invalid attachmentIds");
+		if (!m.forwardOf && !m.attachmentId && !files.length && !m.text) return fail(INVALID);
+		if (m.forwardOf && (m.attachmentId || files.length)) return fail(INVALID);
+		if (files.length > 1 && m.isOneTime) return fail("An album can't be one-time");
 		if (m.isOneTime && m.isTimeCapsule) return fail(INVALID);
 		if (m.forwardOf && (m.isOneTime || m.isTimeCapsule)) return fail(INVALID);
 		if (m.isTimeCapsule) {
@@ -48,6 +60,8 @@ export const SendMessage = z
 	})
 	.transform((m) => ({
 		...m,
+		// one list of files, whichever way they came
+		attachmentIds: m.attachmentIds?.length ? m.attachmentIds : m.attachmentId ? [m.attachmentId] : [],
 		clientId: m.clientId ?? null,
 		// (a date without the capsule means nothing)
 		scheduledFor: m.isTimeCapsule ? (capsuleDate(m.scheduledFor) ?? null) : null,

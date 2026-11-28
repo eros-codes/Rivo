@@ -6,10 +6,17 @@ import { unwrapDEK, decryptMessage, openText } from "./encryption.ts";
 import { log } from "./logger.ts";
 import { messageOf } from "./errors.ts";
 import { iso, isoOrNull } from "./wire.ts";
-import type { LiveMessage, MessagePreview, Tombstone } from "../../shared/api.ts";
+import { type AttachmentRow, wireAttachment } from "../services/media.ts";
+import type { LiveMessage, MessageKind, MessagePreview, Tombstone } from "../../shared/api.ts";
 
-/** A stored message, with its reactions when they were loaded. */
-export type StoredMessage = Message & { reactions?: { userId: number; emoji: string }[] };
+/** A stored message, with its reactions and its file when they were loaded. */
+export type StoredMessage = Message & { reactions?: { userId: number; emoji: string }[]; attachments?: AttachmentRow[] };
+
+/** What to load with a message for serializeMessage. */
+export const MESSAGE_INCLUDE = {
+	reactions: { select: { userId: true, emoji: true }, orderBy: { id: "asc" } },
+	attachments: { orderBy: { position: "asc" } },
+} as const;
 type CapsuleFields = Pick<Message, "isTimeCapsule" | "openedAt" | "scheduledFor">;
 type BodyFields = Pick<Message, "id" | "ciphertext" | "iv" | "auth_tag" | "wrapped_dek" | "key_id">;
 /** The decrypted body; `dek` decrypts the message's quote and forwarded text. */
@@ -28,7 +35,8 @@ export function isCapsuleLocked(m: CapsuleFields | null | undefined, now = new D
 
 /** Decrypts the message body ("Message unavailable" when it cannot be read, e.g. a deleted message). */
 export function decryptBody(m: BodyFields | null | undefined): Body {
-	if (!m || !m.ciphertext || !m.wrapped_dek) return { text: UNAVAILABLE, dek: null, ok: false };
+	// (a file without a caption has an empty text: "" is a text, null is none)
+	if (!m || m.ciphertext == null || !m.wrapped_dek) return { text: UNAVAILABLE, dek: null, ok: false };
 	try {
 		const dek = unwrapDEK(m.wrapped_dek, m.key_id || "v1");
 		// (a row without iv / tag fails here, like any other damaged row)
@@ -89,11 +97,18 @@ export function serializeMessage(m: StoredMessage, viewerId: number | null, { no
 		replyToText = decryptAux(m.replyToText, body.dek, m.id);
 		forwardedText = decryptAux(m.forwardedText, body.dek, m.id);
 	}
+	// a sealed capsule says nothing of what it holds: not even that it is a file
+	const kind = hidden ? "text" : (m.kind as MessageKind);
+	const files = kind !== "text" ? (m.attachments ?? []).map(wireAttachment).filter((a): a is NonNullable<typeof a> => a !== null) : [];
 	const out: LiveMessage = {
 		id: m.id,
 		conversationId: m.conversationId,
 		senderId: m.senderId,
 		text,
+		kind,
+		attachment: files[0] ?? null,
+		attachments: files,
+		playedAt: hidden ? null : isoOrNull(m.playedAt),
 		isSeen: !!m.isSeen,
 		isEdited: !!m.isEdited,
 		isPinned: !!m.isPinned,
@@ -125,6 +140,10 @@ export function unavailableMessage(m: StoredMessage): LiveMessage {
 		conversationId: m.conversationId,
 		senderId: m.senderId,
 		text: UNAVAILABLE,
+		kind: "text",
+		attachment: null,
+		attachments: [],
+		playedAt: null,
 		isSeen: !!m.isSeen,
 		isEdited: false,
 		isPinned: false,
@@ -177,6 +196,7 @@ export function previewMessage(m: Message, viewerId: number, now = new Date()): 
 		conversationId: m.conversationId,
 		senderId: m.senderId,
 		text: masked ? null : decryptBody(m).text,
+		kind: locked ? "text" : (m.kind as MessageKind),
 		createdAt: iso(m.createdAt),
 		isDeleted: !!m.isDeleted,
 		isEdited: !!m.isEdited,

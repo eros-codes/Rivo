@@ -37,6 +37,8 @@ npm start
 | `20261007090000_integrity_constraints` | Rules that until now only the code enforced are now guaranteed by the database itself: each person appears once in anyone's list, one Saved Messages per user, each member once per chat (section 9) |
 | `20261008090000_drop_legacy_columns` | Drops two columns that were no longer used: `Message.text` (the unencrypted text of messages from before encryption) and `Conversation.participantsKey`. If any message still exists only in unencrypted form, the migration stops before changing anything and says how many |
 | `20261009090000_saved_messages_and_push_sessions` | An account that does not have Saved Messages (dating from before Saved Messages existed) gets one, once (the server no longer creates it when loading the list). Also, every push subscription must now belong to a device (session) and is deleted when that device logs out; old subscriptions without a session are deleted, and the browser re-subscribes on its own the next time the app is opened |
+| `20261126090000_user_email_key` | `User.emailKey`: the mailbox an email reaches (Gmail's dots and `+…` ignored, `googlemail.com` = `gmail.com`), unique, filled in for existing accounts: one account per mailbox (section 3 → Emails). Two accounts that reach the same mailbox stop it; `npm run db:check` lists them first |
+| `20261128090000_attachments` | Files in chats (voice, pictures, video, any file, songs), the first step: `Message.kind` (existing messages are `text`) and `Message.playedAt` (a voice message listened to), and the `Attachment` table: where each file is on disk (outside `public/`), its own key wrapped by the KEK, how it is split for encryption, and its sealed details. Nothing uses them yet |
 
 > ⚠️ The second migration switches the email visibility of users who were on "Everyone" to "Contacts"
 > (the previous default was "Everyone", and anyone could see everyone's email by searching a username).
@@ -47,7 +49,8 @@ sample data (including duplicate rows), and compared against `schema.prisma` (co
 and unique indexes match).
 
 > **Before `migrate deploy` on a real database:** `npm run db:check` shows whether
-> the third migration will clean anything up (and what). It changes nothing.
+> the third migration will clean anything up (and what), and which accounts would stop the
+> one-account-per-mailbox migration. It changes nothing.
 
 **Changing the schema:** `npx prisma migrate dev --name <name>` creates a new migration and
 runs it on the development database. Since Prisma 7 it no longer regenerates the client by itself, so
@@ -125,13 +128,19 @@ server/                    ← Express 5 + Socket.IO + Prisma, all TypeScript (s
   utils/logger.ts          ← JSON logs with reqId/userId
   utils/errors.ts          ← reads the message/code of a thrown error
   utils/processStats.ts    ← the process's CPU, memory and event loop, for the load test
+  utils/mediaCrypto.ts     ← how an attachment is encrypted on disk (64 KiB chunks)
+  services/media.ts        ← attachments on disk: pieces, reading ranges, finishing a picture, removing
+  routes/attachments.ts    ← /api/attachments (section 3 → Attachments)
+  jobs/cleanupUploads.ts   ← removes uploads never sent in a message
   scripts/                 ← manual tools: keys, rotation, message checks, Vault (server/ENCRYPTION.md)
 shared/                    ← the contract between app and server (section 3 → Contract)
   api.ts                   ← response shapes and every endpoint
   events.ts                ← live events and their responses
   limits.ts                ← limits (message length, name, password, …)
+  media.ts                 ← what may be attached: kinds, sizes, types
   schemas/                 ← zod schemas for every input (section 3 → Inputs)
 public/                    ← assets (fonts, icons, emoji data) + build output
+storage/media/             ← attachments, encrypted (MEDIA_DIR; not in git, not backed up)
 prisma/                    ← schema and migrations
   seed/                    ← test data (npm run db:seed; change data.ts freely)
 prisma.config.ts           ← prisma command settings: schema, migrations, database URL (from .env)
@@ -294,6 +303,17 @@ files:
   other devices but keeps the current one; a password reset/account deletion logs out all of them.
 - A session is extended with use (`SESSION_TTL_DAYS`, default 30 days).
 - The socket is also tied to the `sid`; session end = `session:ended` and that device is disconnected.
+- **Every request of a live connection is checked, not just the first.** Socket.IO checks the cookie
+  once, when a connection opens; after that, its requests name the connection by Engine.IO's own id
+  (the `sid=` in `/socket.io/?EIO=4&transport=polling&sid=…`). Without more, anyone who learned that id
+  (a screenshot of DevTools, a log) could talk on the connection as its owner with no cookie at all.
+  `server/socket/index.ts` remembers which login opened each connection and refuses (400) any later
+  request that does not carry that login's cookie, and any request whose `Origin` is not in
+  `ALLOWED_ORIGINS` (another site's page in the visitor's browser: CORS does not cover WebSockets).
+  A program using its own account's cookie (a Python script, Postman) can still connect: that is the
+  account's owner, allowed what the account is allowed and no more (membership, seen and rate limits are
+  checked per event). A User-Agent check or a key built into the app would not change that: both are
+  in the person's hands.
 
 ### CSRF
 
@@ -308,7 +328,11 @@ were lost. Now:
 
 - Every message has `updatedAt` (it moves forward with every edit, deletion, seen, pin, and reaction).
 - `GET /api/conversations/:id/messages?limit&before&beforeId` → a page of messages +
-  `cursor` (server time).
+  `cursor` (server time). With `&until=<messageId>` the page reaches back to that message in
+  one answer, to the start of its block of `limit` counted from the chat's first message (in a
+  chat of 200, the 30th brings 1–200 and the 70th 51–200; at most 2000): jumping to a pinned
+  message, a search result or a reply's quote is one request, and the list stays one unbroken
+  stretch up to the newest.
 - `GET /api/conversations/:id/changes?since=<cursor>` → everything that changed since that moment
   (with a 10-second overlap to be safe; deleted messages as tombstones). If there are more than
   500 changes, `reset: true`, and the client fetches the last page from scratch.
@@ -373,7 +397,111 @@ a name.
 - `HTTP_RATE_MAX` / `AUTH_RATE_MAX` are at least 1 (zero means "reject everything", not "off");
   to turn off the HTTP cap: `ENABLE_HTTP_RATE_LIMITER=0`.
 
+### Pictures
+
+- **Profile picture** (`POST /api/users/me/avatar`): one file, at most 5 MB, in memory only (never
+  written as it came). Its first bytes must be a JPEG, PNG, GIF or WebP (the declared type is not
+  trusted; SVG, which can hold scripts, is not a picture here), the decoder must read it, and its
+  header must say at most 4096×4096 pixels (a small file can decode to hundreds of MB). It is then
+  decoded and written anew as the server's own JPEG (turned upright, at most 1024 px, no metadata: no
+  location), under a random name: nothing of what was sent (a script after the picture's end, EXIF)
+  is kept. One picture is worked on at a time, a few wait, beyond that 503 (a small server's memory).
+  The previous file is deleted; removing the picture (`PATCH /me` with `profilePics: []`, the only
+  value it takes) deletes it too, and an address cannot be set any other way.
+- Served as static files with `X-Content-Type-Options: nosniff`, under a CSP that allows pictures from
+  this site, `data:` and `blob:` only; the app shows only its own addresses (`safePicture`).
+- **Wallpaper**: only on the device (localStorage), drawn through a canvas into a JPEG `data:` URL; only
+  a `data:image/(png|jpeg|webp);base64,…` value is applied, so nothing can be slipped into the CSS.
+
+### Attachments
+
+Files in chats: stored and served (below), and sent in messages: one file per message, except an
+**album** — up to 10 photos and videos in one message (`attachmentIds`, in order; `kind: "album"`,
+`attachments` on the wire). An album holds only photos and videos and is never one-time; it is
+forwarded whole (a copy of each) and deleted whole.
+The limits are in `shared/media.ts`, so the app stops a person before the server would refuse:
+
+| kind | at most | types |
+|---|---|---|
+| `voice` | 15 MB, 10 minutes (`meta.durationMs` is required) | webm, ogg, mp4/m4a, aac, mp3 |
+| `image` | 10 MB (the app scales it to 2560 px first) | JPEG, PNG, WebP |
+| `file` | 50 MB | anything: it is only ever downloaded |
+| `video` | 100 MB | mp4, webm, mov |
+| `audio` (a song) | 50 MB | mp3, m4a, aac, ogg, flac, wav… |
+
+- **Upload in pieces, resumable.** `POST /api/attachments { conversationId, kind, mime, size, meta }`
+  (a member of the chat, not blocked; at most 10 unfinished or unsent uploads per person; out of the
+  action budget, a picture costs 3) answers its `id` and `pieceSize` (1 MiB). Then
+  `PUT /api/attachments/:id?offset=N` with `application/octet-stream`, N = the bytes the server already
+  has; every piece but the last a multiple of 64 KiB. A wrong offset answers 409 with `received`
+  (where to go on from), and `GET /api/attachments/:id/upload` says it too: after a lost connection,
+  only what is missing is sent. Two pieces of one file at once: 409.
+- **Encrypted on disk.** Each file has its own DEK, wrapped by the KEK like a message's (and moved
+  by `rotate-keys` like one). It is split into 64 KiB chunks, each AES-256-GCM with its own nonce and
+  with "storage key : chunk number : last?" as additional data: a chunk changed, moved, put in another
+  file, or a file cut short does not decrypt (and is not served). Any range can be read without
+  decrypting the rest (a video seeked to the middle). `meta` (name, duration, waveform, size of a
+  picture, a song's title…) and the preview are sealed with the same DEK; the database holds no
+  readable detail of a file.
+- **Pictures** are decoded once all of them has arrived: only a real JPEG/PNG/WebP gets through (at
+  most 50 MP decoded), turned upright, scaled to 2560 px, re-encoded as JPEG (nothing but the pixels:
+  no location, no camera), measured (`meta.width/height`), with a 16×16 preview (`preview`, a `data:`
+  URL) to show before downloading. One at a time, a few wait, beyond that 503 (the upload stays: a
+  `PUT` with `offset = size` and no bytes finishes it later).
+- **Reading it**: `GET /api/attachments/:id` (Range works: 206 / 416). Only members of the chat; before
+  it is in a message, only its uploader; a deleted message's file is gone; a closed time capsule
+  answers 403 to everyone but its sender. "Not found" for anything that is not yours: an id says
+  nothing. A plain file goes as `application/octet-stream` + `Content-Disposition: attachment` (a
+  cleaned name), the others with their own type, inline; always `nosniff` and a `sandbox` CSP, so
+  even opened directly nothing in it can run.
+- **Videos** (up to 100 MB; mp4, webm, mov) are kept as they came: the server never decodes one. The
+  sending device takes a frame for the poster: `PUT /api/attachments/:id/poster` (the uploader's, a
+  video's, before it is sent; at most 512 KB) is only ever a picture — decoded, re-encoded as a JPEG
+  of at most 720 px, kept encrypted with the file's own key under a name of its own, and the 16×16
+  preview is made from it. `GET /api/attachments/:id/poster` follows the file's rules, and a one-time
+  video's recipient never gets it (only the blurred preview). A video plays streaming (`<video>` on
+  `GET /api/attachments/:id`, which answers ranges). A forward copies its poster too; deleting it
+  removes both files.
+- **Storage**: `MEDIA_DIR` (default `storage/media`, outside `public/`, not in git). Uploads are
+  refused (507) once the disk would be fuller than `MEDIA_DISK_MAX_PERCENT` (85 in production, 99
+  on a developer's computer; measured like `df`'s Use%; the tests set their own). **Not backed up** (only the database is): a missing file answers 410 "File no longer
+  available", and nothing breaks around it.
+- **In a message**: `message:send` / `POST /api/messages` with `attachmentId` (the sender's finished
+  upload for this chat, in no message yet; the text is its caption and may be empty). The message gets
+  `kind` (`voice`, `image`, …) and `attachment` { id, kind, mime, size, meta, preview }; one upload
+  goes into one message only (two sends of it at once: one wins, in a transaction), and a retry with
+  the same `clientId` gets the same message back. A reply to a file without a caption quotes what it
+  is ("📷 Photo"); a notification says the same.
+- **Forwarding a file** copies it: its own key, its own file on disk (decrypted and encrypted again
+  chunk by chunk), so deleting the original leaves the copy. A file gone from the disk cannot be
+  forwarded.
+- **Played**: `POST /api/messages/:id/played` by the recipient (a voice message listened to) sets
+  `playedAt` once and sends `message:played` to the chat. Not for texts, not by the sender, not for a
+  sealed capsule.
+- **One-time files**: the recipient gets only `meta` and the 16×16 `preview` (the blurred cover);
+  downloading the file is opening it: `playedAt` is set (the sender is told), it is never cached
+  (`no-store`), and when the recipient leaves the chat it is deleted with its file. Seeing it in the
+  chat without opening it does not use it up (unlike a one-time text, which goes once seen).
+- **Time capsules with a file** are, to the recipient, exactly a text capsule until they open:
+  `kind: "text"`, no `attachment`, no `playedAt`, no text; the chat list says `text` too; the download
+  answers 403. Opened, the file is shown but nothing downloads by itself.
+- **Deleting** a message (both sides), a one-time message going, clearing a chat, and deleting an
+  account (its Saved Messages and its unsent uploads) remove the files from the disk and their rows;
+  the cleanup job also catches any file a deleted message still has.
+- **Cleanup**: every 15 minutes, uploads that are not in a message an hour after they started are
+  removed with their files (abandoned, finished but never sent, or left by a deleted message); one
+  still being written to is left alone however long it takes. `DELETE /api/attachments/:id` drops an
+  unsent one at once.
+
 ### Emails without leaking accounts
+
+- **One account per mailbox.** Gmail ignores dots and anything after `+` before the @, and
+  `googlemail.com` is `gmail.com`: `a.rvin@gmail.com`, `arvin+2@gmail.com` and `arvin@googlemail.com` all
+  reach `arvin@gmail.com`. `User.emailKey` is that mailbox (`emailKey()` in `server/utils/userLookup.ts`,
+  unique); `User.email` stays as written. Codes, "already have an account", login and password reset
+  all go by the mailbox. Other providers keep dots and `+` (there `a.b` and `ab` can be two people);
+  only letter case is ignored. Before the migration on a database with data, `npm run db:check` lists
+  accounts that reach the same mailbox (the migration stops on them).
 
 - `check-availability` only answers for usernames. For an email that already has an account, `send-code`
   sends a "You already have an account" email (with login and forgot-password links) instead of a code,
@@ -451,6 +579,72 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
   the message goes out again in the same order.
 - After every reconnect, nothing is sent from the outbox until the server confirms that the same account is still
   logged in (if you have logged in with a different account in another tab, the page reloads).
+
+### Pictures and files (the app's side)
+
+- **Picking**: the paperclip (where Send is when the box is empty) offers *Photo or video*, *Music* or
+  *File*; a picture can also be pasted into the box, and on a computer files can be dragged onto the
+  chat ("Drop to send": photos and videos, songs and other files each go as what they are). Up to 10
+  at once, shown above the box with a ✕ each and a tile for more; the text typed is the caption.
+  Photos and videos picked together go as one album (Telegram-like rows; a tap opens them on the whole
+  screen with a way through all of them: arrows, keys, a swipe; "Save all" in the menu); anything
+  else, and anything one-time, goes one per message. Holding Send makes them one-time or a time
+  capsule like any message.
+- **On the phone first**: a photo is decoded, turned upright and drawn again into a fresh JPEG (at most
+  2560 px), so its location and camera details never leave the device (the server re-encodes it
+  again anyway). A picture this browser cannot read goes as a file. A file over 50 MB is refused
+  here, before anything is sent.
+- **Uploading** (`services/media.ts`): in pieces, two files at a time, with a progress ring on the
+  bubble. A dropped connection or a busy server is waited out and the upload goes on from where the
+  server says it is; a refusal (wrong type, too big, full disk) marks the message failed with its
+  reason (Retry / Delete; Delete drops the upload on the server too). The message itself goes through
+  the outbox like any other, once its file is all there: what was written after it waits, so the
+  order holds. After a reload only a file the server already has can still be sent (its bytes were
+  only in memory); one that was half-way says so.
+- **Showing**: a picture downloads by itself (not a time capsule's: opening one is not downloading
+  it), over its blurred 16×16 preview, in its own shape; a tap shows it on the whole screen, with
+  Save. A file is a card with its name and size; a tap saves it. The picture this device sent is
+  shown from its own copy (no download). A file gone from the server says so.
+- **One-time picture**: a dashed, blurred cover with a "once" tag ("Photo · tap to view"); nothing of
+  it is downloaded before the tap. Opened, it is shown on the whole screen without Save, never cached,
+  and dropped when closed; the cover then says "Opened" (the sender sees it too) and it is gone when
+  its reader leaves the chat. A one-time file is used up the same way, by saving it.
+- **Videos**: picked with "Photo or video"; the device measures its length and size and takes a frame
+  as its poster (sent first, so the other side sees it while the rest arrives). In the chat: the
+  poster, a play button, its length and size; a tap plays it on the whole screen, streaming. A
+  capsule's poster is not fetched by itself. A one-time video is the blurred cover ("Video · tap to
+  play"); played once, without download or picture-in-picture. A video this browser cannot read goes
+  as a file (if it is within a file's 50 MB).
+- **Songs** ("Music" in the paperclip's menu; up to 50 MB: mp3, m4a, aac, ogg, flac, wav): the title,
+  artist, album and cover are read on the device from the file's own tags (ID3v2 in an MP3, the
+  iTunes atoms in an M4A; the file name stands in for a missing title); the cover goes as its poster
+  (`PUT /api/attachments/:id/poster`, the same rules as a video's). In the chat: a card with the
+  cover, title, artist and length; a tap plays it in the app's one player:
+  - **the bar** sits under the header on screen — the chat's (joined to it like the pinned bar: the
+    header loses its lower corners; the bar keeps its own unless the pinned bar is under it, then the
+    three are one piece), or the lists' while no chat is open. It plays on from chat to chat. It has
+    the cover, title, artist, a six-bar equalizer in its corner (the song's sound through an
+    analyser, six bands spread the way an ear hears, rising fast and falling slowly), play / pause
+    and ✕ (stop);
+  - **a tap pulls it down**: the cover large, with a soft glow in the color of the cover's own edges
+    that swells a little on each beat, more on a stronger one (the low end's energy against its own
+    recent average); the time, seeking, previous / next. It folds again in the next chat, or with
+    Escape;
+  - when a song ends, the next song of that chat plays; the phone's lock screen shows it (Media
+    Session); its recipient playing it marks it listened, like a voice message.
+- **Voice messages**: the microphone button (beside the paperclip when the box is empty) records
+  at once; a bar over the box shows the time and the sound's loudness, with Cancel and Send. At 10
+  minutes it stops and sends by itself; a tap shorter than a moment sends nothing. It is recorded as
+  AAC in MP4 where the browser can (it plays on every phone, iPhones included), otherwise Opus in
+  WebM; the server keeps it as it came. Its length and a 48-bar waveform go with it. Played: one at a
+  time, the waveform fills, a tap on it seeks, 1× / 1.5× / 2×. Its recipient playing it is "listened"
+  (`POST /api/messages/:id/played`): the sender's dot goes. A one-time voice message plays once.
+  Holding Send first makes it one-time or a capsule, like anything else.
+- **Safety**: what comes back is only ever shown as a picture (an `<img>` from a `blob:` of type
+  `image/jpeg`), played as a sound (an `<audio>` from a `blob:` of an `audio/…` type; CSP `media-src 'self' blob:`) or saved as a download (a `blob:` of type `application/octet-stream`). A file is never
+  opened in the page: a `blob:` URL has this site's origin, and an HTML "file" opened from one would
+  run as the app. Names are shown as text and cleaned before saving; a preview is used only when it
+  is exactly a base64 JPEG `data:` URL.
 
 ### Undo
 
@@ -698,9 +892,9 @@ Three suites, all in the repo, all **TypeScript**, and all run on every push to 
 
 | Suite | Where | What | Requires |
 |---|---|---|---|
-| **unit** | `tests/unit/*.test.ts` | Pure client logic: merging messages, chat placement and order, previews, a contact list that does not wipe out live changes, multi-tab outbox, links (and that `javascript:` never becomes a link), accent color; and the input schemas (`shared/schemas`: what is accepted, in what form, and with what message a bad input is answered) — 34 tests | Nothing (a few seconds) |
-| **api** | `tests/api/*.test.ts` | The real server on a test database: sessions, CSRF, devices, password, sign-up, contacts and privacy, idempotent sending, seen, sync, delete/forward, capsules, one-time messages, rate limits, push, health, security headers, profile picture upload (real multer and sharp: the server's own JPEG, deletion of the previous picture, rejection of anything else with its reason), **actually sending email over SMTP** (to a small SMTP server inside the test), database constraints, bad inputs through both paths (socket and REST) that are rejected with the schema's message and change nothing; and the `server/scripts` tools (key rotation from start to finish with separate `t1`→`t2` keys that only moves the test's own messages, reading all messages, `test:enc`, `check-kek`) — 44 tests | `TEST_DATABASE_URL` |
-| **e2e** | `tests/e2e/*.spec.ts` | The built app in Chromium — 39 tests in six files: `auth` (sign-up with a code and per-field errors, a sign-up whose answer is lost on the way, wrong code, wrong password, forgot password all the way to logging in with the new password, landing), `chat` (live two-person chat, older pages back to the first message, reactions and pins, forwarding, multi-select, the banner for a message in another chat, **internet disconnect and reconnect**, the send queue after a refresh, sending faster than the cap, online / last seen in the header and the count of new messages on the down button), `features` (one-time messages, capsules, the pinned list, All contacts, Undo of contact deletion, blocking), `panels` (settings, devices, password change, adding a contact, contact profile and archive, search, profile picture, account deletion), `phone` (pages and Back, long-press and swipe with a finger), `ui` (toast over a dialog, keyboard) | `TEST_DATABASE_URL` + `npm run build` |
+| **unit** | `tests/unit/*.test.ts` | Pure client logic: merging messages, chat placement and order, previews, a contact list that does not wipe out live changes, multi-tab outbox, links (and that `javascript:` never becomes a link), accent color; a song's tags read from its file (ID3v2), and nothing from anything else; and the input schemas (`shared/schemas`: what is accepted, in what form, and with what message a bad input is answered) — 37 tests | Nothing (a few seconds) |
+| **api** | `tests/api/*.test.ts` | The real server on a test database: sessions, CSRF, devices, password, sign-up, contacts and privacy, idempotent sending, seen, sync, delete/forward, capsules, one-time messages, rate limits, push, health, security headers, profile picture upload (real multer and sharp: the server's own JPEG, deletion of the previous picture, rejection of anything else with its reason), **actually sending email over SMTP** (to a small SMTP server inside the test), database constraints, bad inputs through both paths (socket and REST) that are rejected with the schema's message and change nothing; a page that reaches back to a message (`until`); attachments (an upload in pieces resumed after a wrong offset, the file whole and in ranges, encrypted on disk, who may read it, a closed capsule, the limits and bad pieces, a picture re-encoded upright without its metadata, a fake picture refused, a missing file 410, a changed or cut file never served, a full disk 507, unsent uploads cleaned up; files in messages: a voice message with its details, one upload per message, a retry, someone else's or an unfinished upload refused, a quote of a file, played once by its recipient, a forward as a copy of its own, deletion and clearing removing files, a one-time picture used up only when opened and gone when its reader leaves, a capsule with a file that looks like any capsule, a deleted account's files; a video's limits, its poster re-encoded and encrypted, hidden from a one-time video's recipient, copied with a forward, removed with it; an album: only photos and videos, never one-time, in order, a retry, forwarded and deleted whole) and the chunk format itself; and the `server/scripts` tools (key rotation from start to finish with separate `t1`→`t2` keys that only moves the test's own messages and an attachment's key, reading all messages, `test:enc`, `check-kek`), one account per mailbox (Gmail's dots and `+`), and a live connection that answers only to the login that opened it (its `sid` alone, another login's cookie or another site's Origin are refused) — 64 tests | `TEST_DATABASE_URL` |
+| **e2e** | `tests/e2e/*.spec.ts` | The built app in Chromium — 48 tests in seven files: `media` (an album: three picked and one dropped onto the chat, one message in rows, the viewer's way through it; a song: tags and cover read on the device, the card, the bar under the header with a moving equalizer, pulled down to its glowing cover, listened for its sender, playing on in another chat, stopped; a video: poster and length taken on the device, shown on the other side, played streaming, a one-time one only its cover; a voice message: recorded with a pretend microphone, cancelled once, sent with its waveform, played on the other side, "listened" for its sender; a photo with a caption and a file: picked, uploaded, shown and opened on the other side, saved under a clean name, no EXIF reaching the server; a one-time photo: only its cover until tapped, no Save, "Opened" on both sides, gone when its reader leaves), `auth` (sign-up with a code and per-field errors, a sign-up whose answer is lost on the way, wrong code, wrong password, forgot password all the way to logging in with the new password, landing), `chat` (live two-person chat, older pages back to the first message, reactions and pins, forwarding, multi-select, the banner for a message in another chat, **internet disconnect and reconnect**, the send queue after a refresh, sending faster than the cap, online / last seen in the header and the count of new messages on the down button, a chat that keeps writing not holding another chat's banner back, the newest message staying clear of a growing message box), `features` (one-time messages, capsules, the pinned list, the pinned bar reaching a message far above what is loaded in one request, All contacts, Undo of contact deletion, blocking), `panels` (settings, devices, password change, adding a contact, contact profile and archive, search, profile picture, account deletion), `phone` (pages and Back, long-press and swipe with a finger), `ui` (toast over a dialog, keyboard) | `TEST_DATABASE_URL` + `npm run build` |
 
 ### Running locally
 

@@ -17,6 +17,9 @@ import { MENU_MS, MessageMenu } from "./MessageMenu";
 import { PinnedBar } from "./PinnedBar";
 import { PinnedViewDialog } from "./PinnedViewDialog";
 import { SelectionToolbar } from "./SelectionToolbar";
+import { MediaViewer } from "./MediaViewer";
+import { MusicBar } from "./MusicBar";
+import { music } from "../../services/music";
 import { bottomBarRef } from "../refs";
 
 const NO_PINS: never[] = [];
@@ -26,6 +29,7 @@ function ChatView({ convId }: { convId: number }) {
 	const meId = useMeId();
 	const dark = useIsDark();
 	const pinned = useStore(chats, (s) => s[convId]?.pinned ?? NO_PINS);
+	const hasMusic = useStore(music, (s) => s.track !== null);
 	const messages = useStore(chats, (s) => s[convId]?.messages);
 	const selection = useUi((s) => (s.selection?.conversationId === convId ? s.selection.ids : null));
 	const menu = useUi((s) => (s.menu?.conversationId === convId ? s.menu : null));
@@ -74,7 +78,8 @@ function ChatView({ convId }: { convId: number }) {
 
 	return (
 		<section className="chat-section" ref={sectionRef}>
-			<ChatHeader row={row} withPinnedBar={pinned.length > 0} />
+			<ChatHeader row={row} withPinnedBar={pinned.length > 0 || hasMusic} />
+			<MusicBar attachedBelow={pinned.length > 0} />
 			<PinnedBar
 				pinned={pinned}
 				currentId={pinnedCurrent}
@@ -121,6 +126,7 @@ function ChatView({ convId }: { convId: number }) {
 				<Composer row={row} refCallback={setBottomEl} dark={dark} />
 			)}
 			{dialog === "pinned" && <PinnedViewDialog row={row} pinned={pinned} meId={meId} />}
+			<MediaViewer />
 		</section>
 	);
 }

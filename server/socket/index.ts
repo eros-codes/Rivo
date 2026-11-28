@@ -3,7 +3,7 @@
 // The events are the contract of shared/events.ts: each payload is checked
 // against its schema there (ClientEventSchemas), each answer is type-checked
 // against its ack (ClientAcks), each event sent against ServerEvents.
-import type { Server as HttpServer } from "node:http";
+import type { IncomingMessage, Server as HttpServer } from "node:http";
 import { Server, type Socket } from "socket.io";
 import prisma from "../prisma.ts";
 import { config } from "../config.ts";
@@ -66,8 +66,27 @@ function clientIp(socket: RivoSocket): string {
 	return socket.handshake.address || "";
 }
 
+/** No valid login cookie: a connection opened that way can only be refused (by the handshake below). */
+const NO_LOGIN = "";
+
+/** The login session a request's cookie belongs to (NO_LOGIN without a valid one). */
+function loginOf(req: IncomingMessage): string {
+	return readToken(parseCookies(req.headers?.cookie)[config.session.cookie])?.sid ?? NO_LOGIN;
+}
+
 export function initSocket(httpServer: HttpServer): RivoServer {
 	const { socket: S } = config;
+	/**
+	 * Each live connection (its engine id, the `sid` in its requests) → the
+	 * login that opened it. The login cookie is checked once, when a
+	 * connection opens (the handshake below); everything after that comes in
+	 * as requests that name the connection by its `sid` (polling requests,
+	 * the switch to a WebSocket). Without a check of its own, anyone who
+	 * learned a `sid` could talk on that connection as its owner, without the
+	 * owner's cookie. Every request must carry the cookie of the login that
+	 * opened the connection it names.
+	 */
+	const owners = new Map<string, string>();
 	const io: RivoServer = new Server<Events, Events, Events, SocketData>(httpServer, {
 		cors: {
 			origin: (origin, cb) => cb(null, !origin || config.allowedOrigins.has(origin) ? origin || true : false),
@@ -79,6 +98,27 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 		maxHttpBufferSize: 512 * 1024,
 	});
 	setIo(io);
+	io.engine.on("connection", (conn: { id: string; request: IncomingMessage; once(event: "close", fn: () => void): void }) => {
+		owners.set(conn.id, loginOf(conn.request));
+		conn.once("close", () => owners.delete(conn.id));
+	});
+	// Every request of the live connection (the handshake, each long-polling
+	// request, the switch to a WebSocket) passes here, before Socket.IO reads it.
+	// (Socket.IO's own allowRequest sees only the first one.)
+	io.engine.use((req: IncomingMessage, _res: unknown, next: (err?: Error) => void) => {
+		// A browser always says which site opened the connection: another
+		// site's page must not reach Rivo with its visitor's cookie (CORS does
+		// not cover WebSockets). Programs that send no Origin go on to the
+		// cookie checks.
+		const origin = req.headers.origin;
+		if (origin && !config.allowedOrigins.has(origin)) return next(new Error("Origin not allowed"));
+		const sid = new URL(req.url ?? "", "http://rivo").searchParams.get("sid");
+		// a new connection: the handshake checks the login
+		if (!sid) return next();
+		const owner = owners.get(sid);
+		if (owner === undefined || owner !== loginOf(req)) return next(new Error("Not this connection's login"));
+		next();
+	});
 
 	// ─── Limits ────────────────────────────────────────────────────────────
 	const attempts = new Map<string, number[]>(); // ip → timestamps (handshake floods)

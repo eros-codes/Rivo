@@ -12,7 +12,7 @@ import { accountExistsEmail } from "../utils/accountExistsEmail.ts";
 import { CheckAvailability, Login, Logout, Register, RequestPasswordReset, ResetPassword, SendCode, VerifyCode } from "../../shared/schemas/auth.ts";
 import { EMAIL_MAX_LENGTH, PASSWORD_MAX_LENGTH } from "../../shared/limits.ts";
 import { check, parse } from "../http/validate.ts";
-import { findUserByIdentifier, isEmailTaken, isUsernameTaken } from "../utils/userLookup.ts";
+import { emailKey, findUserByIdentifier, isEmailTaken, isUsernameTaken, normalizeEmail } from "../utils/userLookup.ts";
 import {
 	clearSessionCookies,
 	loadSession,
@@ -44,7 +44,10 @@ const CODES_KEPT = 3;
 const MAX_SEND_COUNTS = envNumber("MAX_SEND_COUNTS", 20_000);
 
 const hashCode = (code: unknown): string => crypto.createHash("sha256").update(String(code)).digest("hex");
-const normEmail = (email: unknown): string => String(email || "").toLowerCase().trim();
+// Codes are kept by mailbox (emailKey): a code asked for as a.rvin@gmail.com
+// works when the next step says arvin@gmail.com, and an address that reaches
+// a mailbox with an account is told so, however its dots are placed.
+const normEmail = emailKey;
 
 function maskEmail(email: unknown): string {
 	const [local, domain] = String(email).split("@");
@@ -147,9 +150,10 @@ router.post("/send-code", async (req, res) => {
 			sending = sendEmail({ to, subject: t.subject, text: t.text, html: t.html }).then(
 				() => log.info(`verification email sent: ${maskEmail(to)}`),
 				async (e: unknown) => {
-					log.error("verification email failed", messageOf(e) || e);
-					// (a code nobody received is not left waiting to be guessed)
+					// a code nobody received is not left waiting to be guessed (dropped
+					// before it is logged: whoever reads the log finds it gone already)
 					await prisma.emailVerification.deleteMany({ where: { id: entry.id } }).catch(() => undefined);
+					log.error("verification email failed", messageOf(e) || e);
 				},
 			);
 		}
@@ -240,7 +244,7 @@ router.post("/register", async (req, res) => {
 		try {
 			// the account and its Saved Messages chat are created together
 			user = await prisma.$transaction(async (tx) => {
-				const created = await tx.user.create({ data: { name: cleanName, email: key, username: cleanUsername, passwordHash } });
+				const created = await tx.user.create({ data: { name: cleanName, email: normalizeEmail(body.email), emailKey: key, username: cleanUsername, passwordHash } });
 				const saved = await tx.conversation.create({ data: { members: { create: [{ userId: created.id }] } } });
 				await tx.contact.create({ data: { ownerId: created.id, contactId: created.id, conversationId: saved.id, isSaved: true } });
 				return created;

@@ -73,7 +73,8 @@ export const contactsApi = {
 };
 
 export const conversationsApi = {
-	page: (convId: number, p: { limit: number; before?: string; beforeId?: number }, signal?: AbortSignal) =>
+	/** `until`: reach back to that message (and the start of its block) in one answer */
+	page: (convId: number, p: { limit: number; before?: string; beforeId?: number; until?: number }, signal?: AbortSignal) =>
 		http.get<Answer<"GET /api/conversations/:id/messages">>(`/api/conversations/${convId}/messages${q(p)}`, { signal }),
 	changes: (convId: number, since: string, signal?: AbortSignal) =>
 		http.get<Answer<"GET /api/conversations/:id/changes">>(`/api/conversations/${convId}/changes${q({ since })}`, { signal }),
@@ -87,6 +88,17 @@ export const messagesApi = {
 	search: (text: string, signal?: AbortSignal) => http.get<Answer<"GET /api/messages/search">>(`/api/messages/search${q({ q: text })}`, { signal }),
 	deleteMany: (messageIds: number[], keepalive = false) =>
 		http.post<Answer<"POST /api/messages/delete">>("/api/messages/delete", { messageIds } satisfies Body<"POST /api/messages/delete">, { keepalive }),
+};
+
+export const attachmentsApi = {
+	create: (data: Body<"POST /api/attachments">, signal?: AbortSignal) => http.post<Answer<"POST /api/attachments">>("/api/attachments", data, { signal }),
+	state: (id: number, signal?: AbortSignal) => http.get<Answer<"GET /api/attachments/:id/upload">>(`/api/attachments/${id}/upload`, { signal }),
+	/** a piece of the file, starting at `offset` (the bytes the server already has) */
+	piece: (id: number, offset: number, bytes: Blob, signal?: AbortSignal) =>
+		http.put<Answer<"PUT /api/attachments/:id">>(`/api/attachments/${id}${q({ offset: String(offset) })}`, bytes, { signal }),
+	poster: (id: number, jpeg: Blob, signal?: AbortSignal) => http.put<Answer<"PUT /api/attachments/:id/poster">>(`/api/attachments/${id}/poster`, jpeg, { signal }),
+	remove: (id: number) => http.del<Answer<"DELETE /api/attachments/:id">>(`/api/attachments/${id}`),
+	played: (messageId: number) => http.post<Answer<"POST /api/messages/:id/played">>(`/api/messages/${messageId}/played`),
 };
 
 export const pushApi = {

@@ -2,7 +2,7 @@
 import prisma from "../prisma.ts";
 import push from "../utils/push.ts";
 import { envNumber } from "../config.ts";
-import { loadReplySenders, serializeMessage } from "../utils/messageView.ts";
+import { loadReplySenders, MESSAGE_INCLUDE, serializeMessage } from "../utils/messageView.ts";
 import { getRecipientsCached } from "../services/caches.ts";
 import { deliverToConversation, hasVisibleSocket } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
@@ -21,7 +21,7 @@ export async function openDueCapsules(): Promise<void> {
 			where: { isTimeCapsule: true, openedAt: null, isDeleted: false, scheduledFor: { lte: now } },
 			take: BATCH,
 			orderBy: [{ scheduledFor: "asc" }, { id: "asc" }],
-			include: { reactions: { select: { userId: true, emoji: true }, orderBy: { id: "asc" } } },
+			include: MESSAGE_INCLUDE,
 		});
 		let opened = 0;
 		for (const msg of due) {

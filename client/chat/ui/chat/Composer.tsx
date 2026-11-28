@@ -1,23 +1,31 @@
 // The message box: text (growing up to seven lines), emoji, reply / edit /
-// forward in progress, and the send button. Holding the send button offers
-// the other ways to send: a one-time message or a time capsule.
+// forward in progress, pictures and files to send (the text is then the
+// caption), and the send button. Holding the send button offers the other
+// ways to send: a one-time message or a time capsule.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useClickSuppressor } from "../../../shared/lib/hooks";
 import type { ContactRow } from "../../../shared/api/types";
 import { useStore } from "../../../shared/lib/store";
 import { oneLine, textDirection } from "../../../shared/lib/text";
 import { Icons } from "../../../shared/ui/icons";
 import { editMessage } from "../../services/actions";
-import { forwardTo, MAX_LENGTH, sendText } from "../../services/outbox";
+import { forwardTo, MAX_LENGTH, sendFiles, sendText } from "../../services/outbox";
+import { formatSize, prepareFile, prepareSong, type LocalFile } from "../../services/media";
+import { canRecord, MicrophoneError, startRecording, type Recording } from "../../services/recorder";
+import { clockDuration } from "./VoicePlayer";
+import { showToast } from "../../services/feedback";
 import { stopTyping, userTyped } from "../../services/typing";
 import { getComposer, patchComposer } from "../../state/composerModel";
-import { displayName } from "../../state/contactModel";
+import { displayName, withKind } from "../../state/contactModel";
 import { composers, EMPTY_COMPOSER, session } from "../../state/stores";
 import type { SendMode } from "../../state/types";
 import { CapsulePicker } from "./CapsulePicker";
 import { EmojiPicker } from "./EmojiPicker";
 
 const MAX_LINES = 7;
+/** Files picked at once (each goes as its own message). */
+const MAX_FILES = 10;
 const LONG_PRESS_MS = 500;
 
 const MODE_LABEL: Record<SendMode, string> = {
@@ -50,6 +58,19 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const suppressClick = useClickSuppressor();
 	const longPressed = useRef(false);
 	const emojiArea = useRef<HTMLDivElement>(null);
+	const [files, setFiles] = useState<LocalFile[]>([]);
+	const [preparing, setPreparing] = useState(0);
+	const [attachOpen, setAttachOpen] = useState(false);
+	const photoInput = useRef<HTMLInputElement>(null);
+	const fileInput = useRef<HTMLInputElement>(null);
+	const songInput = useRef<HTMLInputElement>(null);
+	const attachArea = useRef<HTMLDivElement>(null);
+	const attachMenu = useRef<HTMLDivElement>(null);
+	const [recording, setRecording] = useState<Recording | null>(null);
+	const recordingRef = useRef<Recording | null>(null);
+	recordingRef.current = recording;
+	const [, setTick] = useState(0);
+	const [starting, setStarting] = useState(false);
 	/** A press on Send is over: its timer stops and nothing of it is kept. */
 	const endPress = () => {
 		if (pressTimer.current !== null) window.clearTimeout(pressTimer.current);
@@ -94,14 +115,161 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 
 	// a tap outside closes the emoji panel and the send options
 	useEffect(() => {
-		if (!emojiOpen && !popup) return undefined;
+		if (!emojiOpen && !popup && !attachOpen) return undefined;
 		const onDown = (e: PointerEvent) => {
 			const t = e.target as Node;
 			if (emojiOpen && !emojiArea.current?.contains(t)) setEmojiOpen(false);
+			if (attachOpen && !attachArea.current?.contains(t) && !attachMenu.current?.contains(t)) setAttachOpen(false);
 		};
 		document.addEventListener("pointerdown", onDown, true);
 		return () => document.removeEventListener("pointerdown", onDown, true);
-	}, [emojiOpen, popup]);
+	}, [emojiOpen, popup, attachOpen]);
+
+	// files picked but not sent: their pictures' copies are let go when the chat closes
+	const filesRef = useRef(files);
+	filesRef.current = files;
+	useEffect(
+		() => () => {
+			for (const f of filesRef.current) {
+				if (f.url) URL.revokeObjectURL(f.url);
+				if (f.posterUrl) URL.revokeObjectURL(f.posterUrl);
+			}
+		},
+		[],
+	);
+
+	// while recording: the timer and the bars move
+	useEffect(() => {
+		if (!recording) return undefined;
+		const t = window.setInterval(() => setTick((n) => n + 1), 120);
+		return () => window.clearInterval(t);
+	}, [recording]);
+	// the chat closes (or the page goes): a recording in progress is dropped
+	useEffect(() => () => recordingRef.current?.cancel(), []);
+
+	const startVoice = async () => {
+		if (starting || recordingRef.current) return;
+		setStarting(true);
+		setEmojiOpen(false);
+		setAttachOpen(false);
+		try {
+			const rec = await startRecording(() => void finishVoice(true));
+			setRecording(rec);
+		} catch (e) {
+			showToast(e instanceof MicrophoneError ? e.message : "Could not start recording.", { icon: "error" });
+		} finally {
+			setStarting(false);
+		}
+	};
+
+	const cancelVoice = () => {
+		recordingRef.current?.cancel();
+		setRecording(null);
+	};
+
+	/** Stops and sends (`limit`: the longest a voice message may be was reached). */
+	const finishVoice = async (limit = false) => {
+		const rec = recordingRef.current;
+		if (!rec) return;
+		setRecording(null);
+		const done = await rec.stop();
+		if (!done) return;
+		if (limit) showToast("Voice messages can be at most 10 minutes: sent.", { icon: "check" });
+		const ext = done.mime.includes("mp4") ? "m4a" : done.mime.includes("ogg") ? "ogg" : "webm";
+		const c = getComposer(convId);
+		const ok = sendFiles(
+			convId,
+			[{ kind: "voice", blob: done.blob, name: `voice.${ext}`, mime: done.mime, url: URL.createObjectURL(done.blob), meta: { durationMs: done.durationMs, waveform: done.waveform } }],
+			"",
+			{
+				replyTo: c.action?.kind === "reply" ? c.action.message : null,
+				isOneTime: c.mode === "one-time",
+				scheduledFor: c.mode === "time-capsule" ? c.scheduledFor : null,
+			},
+		);
+		// (a reply is used by it; a special way of sending once)
+		if (ok) patchComposer(convId, { action: null, mode: "normal", scheduledFor: null });
+	};
+
+	/** Gets picked files ready (pictures are scaled down and re-drawn here) and adds them. */
+	/** `as`: picked as photos / videos, as files, or as songs */
+	const addFiles = async (list: File[], as: "photo" | "file" | "song") => {
+		setAttachOpen(false);
+		const room = MAX_FILES - filesRef.current.length;
+		if (list.length > room) showToast(`At most ${MAX_FILES} files at once.`, { icon: "error" });
+		if (list.length === 0) return;
+		const picked = list.slice(0, Math.max(0, room));
+		if (picked.length === 0) return;
+		setPreparing((n) => n + picked.length);
+		for (const file of picked) {
+			const ready = as === "song" ? await prepareSong(file) : await prepareFile(file, as === "photo");
+			setPreparing((n) => n - 1);
+			if ("error" in ready) showToast(ready.error, { icon: "error" });
+			else setFiles((cur) => [...cur, ready]);
+		}
+	};
+
+	const canAttach = !action || action.kind === "reply";
+	// files dragged onto the chat (a computer): photos / videos, songs and files, each as what it is
+	const [dropping, setDropping] = useState(false);
+	const addRef = useRef(addFiles);
+	addRef.current = addFiles;
+	useEffect(() => {
+		if (!canAttach) return undefined;
+		let depth = 0;
+		const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+		const onEnter = (e: DragEvent) => {
+			if (!hasFiles(e)) return;
+			depth++;
+			setDropping(true);
+		};
+		const onOver = (e: DragEvent) => {
+			if (!hasFiles(e)) return;
+			e.preventDefault();
+			if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+		};
+		const onLeave = (e: DragEvent) => {
+			if (!hasFiles(e)) return;
+			depth = Math.max(0, depth - 1);
+			if (depth === 0) setDropping(false);
+		};
+		const onDrop = (e: DragEvent) => {
+			if (!hasFiles(e)) return;
+			e.preventDefault();
+			depth = 0;
+			setDropping(false);
+			// (only onto the chat: a file dropped on the lists is not sent anywhere)
+			const section = document.querySelector(".chat-section");
+			if (!section || !(e.target instanceof Node) || !section.contains(e.target)) return;
+			const dropped = [...(e.dataTransfer?.files ?? [])];
+			const isSong = (f: File) => f.type.startsWith("audio/");
+			const isMedia = (f: File) => /^(image\/(jpeg|png|webp|heic|heif)|video\/(mp4|webm|quicktime))$/i.test(f.type);
+			void (async () => {
+				await addRef.current(dropped.filter(isMedia), "photo");
+				await addRef.current(dropped.filter(isSong), "song");
+				await addRef.current(dropped.filter((f) => !isMedia(f) && !isSong(f)), "file");
+			})();
+		};
+		window.addEventListener("dragenter", onEnter);
+		window.addEventListener("dragover", onOver);
+		window.addEventListener("dragleave", onLeave);
+		window.addEventListener("drop", onDrop);
+		return () => {
+			window.removeEventListener("dragenter", onEnter);
+			window.removeEventListener("dragover", onOver);
+			window.removeEventListener("dragleave", onLeave);
+			window.removeEventListener("drop", onDrop);
+		};
+	}, [canAttach]);
+
+	const removeFile = (i: number) => {
+		setFiles((cur) => {
+			const gone = cur[i];
+			if (gone?.url) URL.revokeObjectURL(gone.url);
+			if (gone?.posterUrl) URL.revokeObjectURL(gone.posterUrl);
+			return cur.filter((_, j) => j !== i);
+		});
+	};
 
 	const setDraft = (value: string) => {
 		patchComposer(convId, { draft: value });
@@ -126,6 +294,18 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 			const items = c.action.items;
 			patchComposer(convId, { action: null, draft: "" });
 			forwardTo(convId, items, c.draft);
+			return;
+		}
+		if (filesRef.current.length > 0) {
+			const ok = sendFiles(convId, filesRef.current, c.draft, {
+				replyTo: c.action?.kind === "reply" ? c.action.message : null,
+				isOneTime: c.mode === "one-time",
+				scheduledFor: c.mode === "time-capsule" ? c.scheduledFor : null,
+			});
+			if (!ok) return;
+			// (the outbox keeps the pictures' copies now: shown while they upload)
+			setFiles([]);
+			patchComposer(convId, { draft: "", action: null, mode: "normal", scheduledFor: null });
 			return;
 		}
 		if (!c.draft.trim()) return;
@@ -174,7 +354,8 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	};
 
 	const canChooseMode = !action || action.kind === "reply";
-	const showSend = !!draft.trim() || action?.kind === "forward";
+	const micShown = canAttach && files.length === 0 && !draft.trim() && canRecord();
+	const showSend = !!draft.trim() || action?.kind === "forward" || (canAttach && files.length > 0);
 	// Send gone (sent with Enter, the text deleted) or the chat closed in the
 	// middle of a press: its timer must not open the options afterwards
 	useEffect(() => {
@@ -186,17 +367,91 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	if (action?.kind === "edit") preview = { name: "Edit", text: oneLine(action.message.text ?? "") };
 	else if (action?.kind === "reply") {
 		const mine = action.message.senderId === session.get().me?.id || row.isSaved;
-		preview = { name: `Replying to ${mine ? "You" : displayName(row)}`, text: oneLine(action.message.text ?? "") };
+		preview = { name: `Replying to ${mine ? "You" : displayName(row)}`, text: withKind(action.message.kind, oneLine(action.message.text ?? "")) };
 	} else if (action?.kind === "forward") {
 		preview =
 			action.items.length === 1
-				? { name: `Forwarding message from ${action.fromName}`, text: oneLine(action.items[0]!.text) }
+				? { name: `Forwarding message from ${action.fromName}`, text: withKind(action.items[0]!.kind, oneLine(action.items[0]!.text)) }
 				: { name: `Forwarding from: ${action.fromName}`, text: `${action.items.length} messages` };
 	}
+
+	const dropTarget = dropping ? document.querySelector(".chat-section") : null;
 
 	return (
 		<div ref={refCallback} className="chat-send-message" style={popup ? { zIndex: 501 } : undefined}>
 			{popup && <div className="send-mode-overlay" onClick={() => setPopup(false)} />}
+			{dropTarget &&
+				createPortal(
+					<div className="drop-overlay" aria-hidden="true">
+						<span className="drop-card">
+							<Icons.Attach />
+							Drop to send
+						</span>
+					</div>,
+					dropTarget,
+				)}
+			{canAttach && (files.length > 0 || preparing > 0) && (
+				<div className="attach-tray" role="list" aria-label="Files to send">
+					{files.map((f, i) => (
+						<div key={`${f.name}-${i}`} className={`attach-item${f.kind === "image" || f.kind === "video" ? " photo" : ""}`} role="listitem">
+							{f.kind === "audio" ? (
+								<span className="attach-file">
+									{f.posterUrl ? <img className="attach-song-cover" src={f.posterUrl} alt="" /> : <Icons.Music />}
+									<span className="attach-file-name" dir="auto">
+										{f.meta?.title ?? f.name}
+									</span>
+									<span className="attach-file-size">{f.meta?.artist ?? formatSize(f.blob.size)}</span>
+								</span>
+							) : f.kind === "video" ? (
+								<>
+									{f.posterUrl && <img src={f.posterUrl} alt={f.name} />}
+									<span className="attach-video" aria-label="Video">
+										<Icons.Play />
+									</span>
+								</>
+							) : f.url && f.kind === "image" ? (
+								<img src={f.url} alt={f.name} />
+							) : (
+								<span className="attach-file">
+									<Icons.File />
+									<span className="attach-file-name" dir="auto">
+										{f.name}
+									</span>
+									<span className="attach-file-size">{formatSize(f.blob.size)}</span>
+								</span>
+							)}
+							<button type="button" className="attach-remove" aria-label={`Remove ${f.name}`} onClick={() => removeFile(i)}>
+								<Icons.CloseThin />
+							</button>
+						</div>
+					))}
+					{preparing > 0 && (
+						<div className="attach-item preparing" role="listitem" aria-label="Getting a file ready">
+							<Icons.Spinner className="msg-pending-spinner" />
+						</div>
+					)}
+					{files.length + preparing < MAX_FILES && (
+						<div ref={attachArea} className="attach-item attach-more" role="listitem">
+							<button type="button" className="attach-more-btn" aria-label="Add more" aria-expanded={attachOpen} onClick={() => setAttachOpen((v) => !v)}>
+								<Icons.Attach />
+							</button>
+						</div>
+					)}
+				</div>
+			)}
+			{attachOpen && showSend && (
+				<div ref={attachMenu} className="attach-menu" role="menu">
+					<button type="button" role="menuitem" onClick={() => photoInput.current?.click()}>
+						<Icons.Image size={20} /> Photo or video
+					</button>
+					<button type="button" role="menuitem" onClick={() => songInput.current?.click()}>
+						<Icons.Music size={20} /> Music
+					</button>
+					<button type="button" role="menuitem" onClick={() => fileInput.current?.click()}>
+						<Icons.File size={20} /> File
+					</button>
+				</div>
+			)}
 			{preview && (
 				<div className="message-action-preview">
 					<span className="action-preview">
@@ -219,8 +474,8 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 			<textarea
 				ref={input}
 				rows={1}
-				placeholder="Message..."
-				className={`message-input${preview ? " input-rounded-bottom" : ""}`}
+				placeholder={canAttach && files.length > 0 ? "Add a caption..." : "Message..."}
+				className={`message-input${preview ? " input-rounded-bottom" : ""}${micShown ? " with-mic" : ""}`}
 				name="msg"
 				aria-label="Message"
 				dir={textDirection(draft)}
@@ -234,14 +489,106 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 				onSelect={(e) => {
 					selection.current = { start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd };
 				}}
+				onPaste={(e) => {
+					// a picture pasted into the box is added to send
+					const pasted = [...e.clipboardData.files];
+					if (!canAttach || pasted.length === 0) return;
+					e.preventDefault();
+					void addFiles(pasted, "photo");
+				}}
 				onKeyDown={(e) => {
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && enterSends()) {
 						e.preventDefault();
 						send();
+					} else if (e.key === "Escape" && recordingRef.current) {
+						e.preventDefault();
+						cancelVoice();
 					} else if (e.key === "Escape" && action) {
 						e.preventDefault();
 						cancelAction();
 					}
+				}}
+			/>
+			{micShown && !recording && (
+				<button type="button" className="mic-btn" aria-label="Record a voice message" disabled={starting} onClick={() => void startVoice()}>
+					<Icons.Mic />
+				</button>
+			)}
+			{recording && (
+				<div className="voice-recording" role="group" aria-label="Recording a voice message">
+					<button type="button" className="voice-cancel" aria-label="Cancel recording" onClick={cancelVoice}>
+						<Icons.Delete />
+					</button>
+					<span className="voice-rec-dot" aria-hidden="true" />
+					<span className="voice-rec-time" aria-live="off">
+						{clockDuration(Date.now() - recording.startedAt)}
+					</span>
+					<span className="voice-rec-bars" aria-hidden="true">
+						{recording
+							.levels()
+							.slice(-36)
+							.map((v, i) => (
+								<span key={i} style={{ height: `${Math.max(12, Math.round(v * 100))}%` }} />
+							))}
+					</span>
+					<button type="button" className="voice-send" aria-label="Send voice message" onClick={() => void finishVoice()}>
+						<Icons.Send />
+					</button>
+				</div>
+			)}
+			{!showSend && canAttach && (
+				<div ref={attachArea} className={`attach-area${micShown ? " beside-mic" : ""}`}>
+					<button type="button" className="attach-btn" aria-label="Attach" aria-expanded={attachOpen} onClick={() => setAttachOpen((v) => !v)}>
+						<Icons.Attach />
+					</button>
+					{attachOpen && (
+						<div ref={attachMenu} className="attach-menu" role="menu">
+							<button type="button" role="menuitem" onClick={() => photoInput.current?.click()}>
+								<Icons.Image size={20} /> Photo or video
+							</button>
+							<button type="button" role="menuitem" onClick={() => songInput.current?.click()}>
+								<Icons.Music size={20} /> Music
+							</button>
+							<button type="button" role="menuitem" onClick={() => fileInput.current?.click()}>
+								<Icons.File size={20} /> File
+							</button>
+						</div>
+					)}
+				</div>
+			)}
+			<input
+				ref={photoInput}
+				type="file"
+				accept="image/jpeg,image/png,image/webp,image/heic,image/heif,video/mp4,video/webm,video/quicktime"
+				multiple
+				hidden
+				onChange={(e) => {
+					const list = [...(e.currentTarget.files ?? [])];
+					e.currentTarget.value = "";
+					void addFiles(list, "photo");
+				}}
+			/>
+			<input
+				ref={fileInput}
+				type="file"
+				multiple
+				hidden
+				onChange={(e) => {
+					const list = [...(e.currentTarget.files ?? [])];
+					e.currentTarget.value = "";
+					void addFiles(list, "file");
+				}}
+			/>
+			<input
+				ref={songInput}
+				type="file"
+				accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/ogg,audio/flac,audio/wav,audio/x-wav,audio/webm,.mp3,.m4a,.aac,.ogg,.oga,.opus,.flac,.wav"
+				multiple
+				hidden
+				onChange={(e) => {
+					const list = [...(e.currentTarget.files ?? [])];
+					e.currentTarget.value = "";
+					void addFiles(list, "song");
 				}}
 			/>
 			{showSend && (

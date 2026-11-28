@@ -12,6 +12,10 @@ import type { InAppNotice } from "../../state/types";
 import { useRow } from "../selectors";
 
 const SHOW_MS = 3000;
+/** shown for this long when banners of other chats are waiting behind it */
+const BUSY_MS = 2000;
+/** however many new messages keep coming in its chat, a banner goes after this */
+const MAX_SHOWN_MS = 8000;
 const SLIDE_MS = 320;
 const DISMISS_DRAG = 40;
 
@@ -23,6 +27,9 @@ function Banner({ notice }: { notice: InAppNotice }) {
 	const [drag, setDrag] = useState<number | null>(null);
 	const start = useRef<{ id: number; y: number; moved: boolean } | null>(null);
 	const suppressClick = useRef(false);
+	// other chats' banners waiting in line behind this one
+	const othersWaiting = useStore(notices, (s) => s.list.length > 1);
+	const shownSince = useRef<number | null>(null);
 
 	// slide in on the frame after it is first drawn
 	useEffect(() => {
@@ -36,12 +43,18 @@ function Banner({ notice }: { notice: InAppNotice }) {
 		};
 	}, []);
 
-	// shown for a few seconds; a newer message from the same chat restarts it
+	// Shown for a few seconds; a newer message from the same chat restarts
+	// that, but only while no other chat's banner waits (a chat that keeps
+	// writing must not hold the others back: they would arrive late), and
+	// never past MAX_SHOWN_MS in all.
+	const restartOn = othersWaiting ? -1 : notice.messageId;
 	useEffect(() => {
 		if (phase !== "shown" || drag !== null) return undefined;
-		const t = window.setTimeout(() => setPhase("leaving"), SHOW_MS);
+		shownSince.current ??= Date.now();
+		const left = MAX_SHOWN_MS - (Date.now() - shownSince.current);
+		const t = window.setTimeout(() => setPhase("leaving"), Math.max(0, Math.min(othersWaiting ? BUSY_MS : SHOW_MS, left)));
 		return () => window.clearTimeout(t);
-	}, [phase, drag, notice.text, notice.messageId]);
+	}, [phase, drag, othersWaiting, restartOn]);
 
 	useEffect(() => {
 		if (phase !== "leaving") return undefined;

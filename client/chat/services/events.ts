@@ -1,4 +1,5 @@
 // What the server tells the app as it happens, applied to the state.
+import { songGone } from "./music";
 import type { LiveMessage, ServerEvents } from "../../shared/api/types";
 import { getCache, removeFromCache, applyWire, insertPinned, updateExisting } from "../state/chatModel";
 import {
@@ -82,6 +83,8 @@ function forgetMessages(convId: number, ids: Set<number>): void {
 
 /** Removes messages; on the open chat they fade out first. */
 function removeMessages(convId: number, ids: number[]): void {
+	// a song that is gone stops playing
+	songGone(ids);
 	const set = new Set(ids);
 	const drop = () => {
 		updateExisting(convId, (c) => removeFromCache(c, ids));
@@ -188,6 +191,10 @@ function onBulkDeleted(d: ServerEvents["messages:bulk-deleted"]): void {
 	});
 }
 
+function onPlayed(d: ServerEvents["message:played"]): void {
+	patchIfNewer(d.conversationId, d.messageId, d.updatedAt, { playedAt: d.playedAt });
+}
+
 function onOneTimeDeleted(d: ServerEvents["message:onetime-deleted"]): void {
 	removeMessages(d.conversationId, d.messageIds);
 }
@@ -274,6 +281,7 @@ export function installEventHandlers(): void {
 	on("message:deleted", onDeleted);
 	on("messages:bulk-deleted", onBulkDeleted);
 	on("message:onetime-deleted", onOneTimeDeleted);
+	on("message:played", onPlayed);
 	on("message:pinned", onPinned);
 	on("reaction:updated", onReaction);
 	on("message:seen", onSeen);

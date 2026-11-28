@@ -26,7 +26,7 @@ async function main(): Promise<number> {
 
 	const tag = crypto.randomBytes(6).toString("hex");
 	const user = await prisma.user.create({
-		data: { name: "Encryption test", username: `enc_test_${tag}`, email: `enc_test_${tag}@rivo.invalid`, passwordHash: "!", isDeleted: true },
+		data: { name: "Encryption test", username: `enc_test_${tag}`, email: `enc_test_${tag}@rivo.invalid`, emailKey: `enc_test_${tag}@rivo.invalid`, passwordHash: "!", isDeleted: true },
 		select: { id: true },
 	});
 	let chatId: number | null = null;

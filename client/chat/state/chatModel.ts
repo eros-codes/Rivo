@@ -213,8 +213,8 @@ export function patchMessage(c: ConvCache, id: number, patch: Partial<LiveMessag
 	return { ...c, messages };
 }
 
-export function insertPinned(list: PinnedItem[], m: Pick<LiveMessage, "id" | "text" | "senderId" | "createdAt">): PinnedItem[] {
-	const item: PinnedItem = { id: m.id, text: m.text, senderId: m.senderId, createdAt: m.createdAt };
+export function insertPinned(list: PinnedItem[], m: Pick<LiveMessage, "id" | "text" | "kind" | "senderId" | "createdAt">): PinnedItem[] {
+	const item: PinnedItem = { id: m.id, text: m.text, kind: m.kind, senderId: m.senderId, createdAt: m.createdAt };
 	return [...list.filter((p) => p.id !== m.id), item].sort(compareMessages);
 }
 

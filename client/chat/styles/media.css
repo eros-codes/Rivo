@@ -1,0 +1,1282 @@
+/* Pictures and files in messages (MessageMedia.tsx), the files picked to
+   send (Composer.tsx), and a picture on the whole screen (MediaViewer.tsx).
+   The same soft, glossy feel as the bubbles: rounded, a light inner shine. */
+
+/* ── In a bubble ─────────────────────────────────────────────────────── */
+.chat-message.has-media {
+	padding: 0.35rem 0.35rem 1.5rem 0.35rem;
+	width: min(18rem, 72vw);
+	min-width: 0;
+}
+.chat-message.has-media .media-caption {
+	padding: 0.15rem 0.65rem 0;
+}
+.chat-message.has-media .chat-reply,
+.chat-message.has-media .chat-forwarded-label {
+	margin: 0.3rem 0.65rem 0;
+}
+
+.msg-photo,
+.onetime-cover {
+	position: relative;
+	width: 100%;
+	border-radius: 1.45rem;
+	overflow: hidden;
+	display: block;
+	background: rgba(0, 0, 0, 0.12);
+	cursor: pointer;
+	isolation: isolate;
+}
+.outgoing .msg-photo,
+.outgoing .onetime-cover {
+	border-bottom-right-radius: 0.4rem;
+}
+.incoming .msg-photo,
+.incoming .onetime-cover {
+	border-bottom-left-radius: 0.4rem;
+}
+.msg-photo img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+	-webkit-user-drag: none;
+}
+/* the server's 16×16 picture, blown up and blurred until the real one is here */
+.msg-photo-preview,
+.onetime-cover-blur {
+	position: absolute;
+	inset: -12%;
+	background-size: cover;
+	background-position: center;
+	filter: blur(14px) saturate(1.2);
+	transform: scale(1.05);
+}
+.msg-photo::after,
+.onetime-cover::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	pointer-events: none;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.18),
+		inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.media-load {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	translate: -50% -50%;
+	width: 2.75rem;
+	height: 2.75rem;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	color: #fff;
+	background: rgba(20, 20, 20, 0.55);
+	backdrop-filter: blur(6px);
+	-webkit-backdrop-filter: blur(6px);
+}
+.media-load svg {
+	width: 1.4rem;
+	height: 1.4rem;
+}
+.media-error {
+	position: absolute;
+	bottom: 0.6rem;
+	left: 50%;
+	translate: -50% 0;
+	font-size: 0.75rem;
+	color: #fff;
+	background: rgba(20, 20, 20, 0.6);
+	padding: 0.15rem 0.6rem;
+	border-radius: 1rem;
+	white-space: nowrap;
+}
+.media-gone {
+	font-size: 0.85rem;
+	font-style: italic;
+	opacity: 0.75;
+	padding: 0.5rem 0.65rem 0;
+}
+
+/* an upload's progress ring */
+.media-progress {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	translate: -50% -50%;
+	width: 2.75rem;
+	height: 2.75rem;
+	border-radius: 50%;
+	background: rgba(20, 20, 20, 0.55);
+	display: grid;
+	place-items: center;
+}
+.file-card .media-progress {
+	position: static;
+	translate: none;
+	width: 100%;
+	height: 100%;
+	background: transparent;
+}
+.media-progress svg {
+	width: 78%;
+	height: 78%;
+	rotate: -90deg;
+}
+.media-progress circle {
+	fill: none;
+	stroke-width: 3;
+	stroke-linecap: round;
+}
+.media-progress-track {
+	stroke: rgba(255, 255, 255, 0.25);
+}
+.media-progress-bar {
+	stroke: #fff;
+	transition: stroke-dashoffset 0.25s ease;
+}
+
+/* a file */
+.file-card {
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	width: 100%;
+	padding: 0.55rem 0.7rem;
+	border: none;
+	border-radius: 1.3rem;
+	background: rgba(0, 0, 0, 0.08);
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: default;
+}
+button.file-card {
+	cursor: pointer;
+}
+.outgoing .file-card {
+	background: rgba(255, 255, 255, 0.14);
+}
+.file-card-icon {
+	flex: none;
+	width: 2.6rem;
+	height: 2.6rem;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	background: var(--accent);
+	color: #fff;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.3),
+		0 2px 6px rgba(0, 0, 0, 0.15);
+}
+.outgoing .file-card-icon {
+	background: rgba(255, 255, 255, 0.92);
+	color: var(--accent);
+}
+.outgoing .file-card-icon .media-progress-track {
+	stroke: rgba(0, 0, 0, 0.12);
+}
+.outgoing .file-card-icon .media-progress-bar {
+	stroke: var(--accent);
+}
+.file-card-icon svg {
+	width: 1.3rem;
+	height: 1.3rem;
+}
+.file-card-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	line-height: 1.3;
+}
+.file-card-name {
+	font-size: 0.9rem;
+	font-weight: 500;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.file-card-size {
+	font-size: 0.75rem;
+	opacity: 0.7;
+}
+
+/* a one-time picture: a blurred cover, dashed, until it is tapped */
+.onetime-cover {
+	border: 1.5px dashed rgba(255, 255, 255, 0.55);
+	padding: 0;
+	font: inherit;
+	color: #fff;
+	min-height: 9rem;
+}
+.incoming .onetime-cover {
+	border-color: rgba(0, 0, 0, 0.25);
+}
+.onetime-cover.opened {
+	cursor: default;
+}
+.onetime-cover.opened .onetime-cover-blur {
+	filter: blur(18px) grayscale(0.85);
+	opacity: 0.6;
+}
+.onetime-tag {
+	position: absolute;
+	top: 0.6rem;
+	left: 0.6rem;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	padding: 0.15rem 0.55rem 0.15rem 0.45rem;
+	border-radius: 1rem;
+	font-size: 0.7rem;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	color: #fff;
+	background: rgba(30, 30, 30, 0.82);
+}
+.onetime-eye {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	translate: -50% -60%;
+	width: 3rem;
+	height: 3rem;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	color: #fff;
+	background: rgba(30, 30, 30, 0.82);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.15),
+		0 4px 14px rgba(0, 0, 0, 0.25);
+	transition: scale 0.2s ease;
+}
+button.onetime-cover:active .onetime-eye {
+	scale: 0.92;
+}
+.onetime-eye svg {
+	width: 1.35rem;
+	height: 1.35rem;
+}
+.onetime-caption {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0.7rem;
+	text-align: center;
+	font-size: 0.8rem;
+	font-weight: 500;
+	text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+/* ── The files picked to send ────────────────────────────────────────── */
+.attach-tray {
+	display: flex;
+	gap: 0.5rem;
+	width: 100%;
+	overflow-x: auto;
+	padding: 0.5rem 0.25rem;
+	margin-bottom: 0.35rem;
+	scrollbar-width: none;
+}
+.attach-tray::-webkit-scrollbar {
+	display: none;
+}
+.attach-item {
+	position: relative;
+	flex: none;
+	height: 4.5rem;
+	min-width: 4.5rem;
+	border-radius: 1.1rem;
+	overflow: hidden;
+	background: var(--header-glass-bg-color);
+	backdrop-filter: blur(14px);
+	-webkit-backdrop-filter: blur(14px);
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	color: var(--text-secondary-color);
+	display: grid;
+	place-items: center;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.attach-item.photo {
+	width: 4.5rem;
+}
+.attach-item img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.attach-file {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	grid-template-rows: auto auto;
+	column-gap: 0.4rem;
+	align-items: center;
+	padding: 0 2rem 0 0.75rem;
+	max-width: 13rem;
+}
+.attach-file svg {
+	grid-row: span 2;
+	width: 1.5rem;
+	height: 1.5rem;
+}
+.attach-file-name {
+	font-size: 0.8rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.attach-file-size {
+	font-size: 0.7rem;
+	opacity: 0.7;
+}
+.attach-remove {
+	position: absolute;
+	top: 0.3rem;
+	right: 0.3rem;
+	width: 1.35rem;
+	height: 1.35rem;
+	border-radius: 50%;
+	border: none;
+	padding: 0.2rem;
+	color: #fff;
+	background: rgba(20, 20, 20, 0.7);
+	cursor: pointer;
+	display: grid;
+	place-items: center;
+}
+.attach-remove svg {
+	width: 100%;
+	height: 100%;
+}
+
+/* the paperclip, where Send is when there is nothing to send */
+.attach-area {
+	display: contents;
+}
+.attach-btn {
+	position: absolute;
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px) + 0.65rem);
+	bottom: 0.65rem;
+	height: 1.75rem;
+	width: 1.75rem;
+	padding: 0;
+	background: transparent;
+	border: none;
+	color: var(--text-secondary-color);
+	cursor: pointer;
+	opacity: 0.8;
+	transition: opacity 0.2s ease-in;
+}
+.attach-btn:hover {
+	opacity: 1;
+}
+.attach-btn svg {
+	width: 100%;
+	height: 100%;
+}
+.attach-menu {
+	position: absolute;
+	bottom: calc(100% + 0.6rem);
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px));
+	display: flex;
+	flex-direction: column;
+	padding: 0.35rem;
+	border-radius: 1.25rem;
+	background: var(--header-glass-bg-color);
+	backdrop-filter: blur(14px) saturate(160%);
+	-webkit-backdrop-filter: blur(14px) saturate(160%);
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+	z-index: 510;
+	animation: onetimeFadeIn 0.18s ease;
+}
+.attach-menu button {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 0.55rem 1.1rem 0.55rem 0.75rem;
+	border: none;
+	border-radius: 0.9rem;
+	background: transparent;
+	color: var(--text-secondary-color);
+	font: inherit;
+	font-size: 0.95rem;
+	cursor: pointer;
+}
+.attach-menu button:hover,
+.attach-menu button:focus-visible {
+	background: rgba(255, 255, 255, 0.1);
+}
+
+/* ── A picture on the whole screen ───────────────────────────────────── */
+.media-viewer {
+	position: fixed;
+	inset: 0;
+	z-index: 2000;
+	display: grid;
+	place-items: center;
+	background: rgba(8, 8, 8, 0.92);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	animation: onetimeFadeIn 0.18s ease;
+}
+.media-viewer img {
+	max-width: 100vw;
+	max-height: 100dvh;
+	object-fit: contain;
+	-webkit-user-drag: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+}
+.media-viewer-bar {
+	position: absolute;
+	top: max(0.75rem, env(safe-area-inset-top, 0px));
+	right: 0.75rem;
+	left: 0.75rem;
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: 0.5rem;
+}
+.media-viewer-btn {
+	width: 2.6rem;
+	height: 2.6rem;
+	border-radius: 50%;
+	border: 1px solid rgba(255, 255, 255, 0.15);
+	background: rgba(40, 40, 40, 0.7);
+	color: #fff;
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+	padding: 0.6rem;
+}
+.media-viewer-btn svg {
+	width: 100%;
+	height: 100%;
+}
+.media-viewer-note {
+	margin-right: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	color: #fff;
+	font-size: 0.8rem;
+	background: rgba(40, 40, 40, 0.7);
+	padding: 0.35rem 0.75rem;
+	border-radius: 1rem;
+}
+
+/* the tile at the end of the files picked: more */
+.attach-more {
+	width: 4.5rem;
+}
+.attach-more-btn {
+	width: 100%;
+	height: 100%;
+	border: none;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	display: grid;
+	place-items: center;
+	opacity: 0.8;
+}
+.attach-more-btn svg {
+	width: 1.6rem;
+	height: 1.6rem;
+}
+
+/* the file card's icon keeps its own colors (the bubble's svg colors are for its ticks) */
+.chat-message .file-card-icon svg {
+	color: #fff;
+}
+.chat-message.outgoing .file-card-icon svg {
+	color: var(--accent);
+}
+.media-viewer img {
+	max-width: calc(100vw - 2rem);
+	max-height: calc(100dvh - 6rem);
+	border-radius: 1rem;
+	box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+/* ── Voice messages ──────────────────────────────────────────────────── */
+.chat-message.has-media:has(.voice-player) {
+	width: min(17rem, 72vw);
+	padding: 0.55rem 0.7rem 1.5rem 0.55rem;
+}
+.voice-player {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	width: 100%;
+}
+.voice-play {
+	flex: none;
+	width: 2.75rem;
+	height: 2.75rem;
+	border-radius: 50%;
+	border: none;
+	padding: 0.7rem;
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+	background: var(--accent);
+	color: #fff;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.3),
+		0 3px 8px rgba(0, 0, 0, 0.18);
+	transition: scale 0.15s ease;
+}
+.voice-play:active {
+	scale: 0.93;
+}
+.voice-play:disabled {
+	cursor: default;
+}
+.chat-message .voice-play svg {
+	width: 100%;
+	height: 100%;
+	color: #fff;
+}
+.chat-message.outgoing .voice-play {
+	background: rgba(255, 255, 255, 0.95);
+}
+.chat-message.outgoing .voice-play svg {
+	color: var(--accent);
+}
+.voice-player.used .voice-play {
+	opacity: 0.5;
+}
+.voice-body {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+}
+.voice-wave {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1.5px;
+	height: 1.6rem;
+	cursor: pointer;
+	touch-action: none;
+}
+.voice-wave span {
+	flex: 1 1 0;
+	min-width: 1px;
+	max-width: 4px;
+	border-radius: 2px;
+	background: currentColor;
+	opacity: 0.3;
+	transition: opacity 0.15s ease;
+}
+.voice-wave span.on {
+	opacity: 1;
+}
+.incoming .voice-wave {
+	color: var(--accent);
+}
+.voice-info {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	font-size: 0.72rem;
+	line-height: 1;
+}
+.voice-time {
+	opacity: 0.8;
+	font-variant-numeric: tabular-nums;
+}
+.voice-unheard {
+	width: 0.4rem;
+	height: 0.4rem;
+	border-radius: 50%;
+	background: currentColor;
+}
+.incoming .voice-unheard {
+	background: var(--accent);
+}
+.voice-once {
+	font-weight: 600;
+	padding: 0.1rem 0.4rem;
+	border-radius: 1rem;
+	background: rgba(30, 30, 30, 0.82);
+	color: #fff;
+}
+.voice-speed {
+	margin-left: auto;
+	border: none;
+	border-radius: 1rem;
+	padding: 0.15rem 0.45rem;
+	font: inherit;
+	font-weight: 600;
+	color: inherit;
+	background: rgba(0, 0, 0, 0.1);
+	cursor: pointer;
+}
+.outgoing .voice-speed {
+	background: rgba(255, 255, 255, 0.2);
+}
+
+/* the microphone, and the paperclip beside it */
+.mic-btn {
+	position: absolute;
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px) + 0.65rem);
+	bottom: 0.65rem;
+	height: 1.75rem;
+	width: 1.75rem;
+	padding: 0;
+	background: transparent;
+	border: none;
+	color: var(--text-secondary-color);
+	cursor: pointer;
+	opacity: 0.85;
+}
+.mic-btn svg {
+	width: 100%;
+	height: 100%;
+}
+.attach-area.beside-mic .attach-btn {
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px) + 2.9rem);
+}
+.message-input.with-mic {
+	padding-right: 5rem;
+}
+
+/* recording: a bar over the message box */
+.voice-recording {
+	position: absolute;
+	left: calc(var(--edge) + env(safe-area-inset-left, 0px));
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px));
+	bottom: 0;
+	height: 3rem;
+	border-radius: 2rem;
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 0 0.45rem;
+	z-index: 2;
+	color: var(--text-secondary-color);
+	background:
+		linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.04) 25%, rgba(0, 0, 0, 0.1) 100%),
+		var(--header-glass-bg-color);
+	backdrop-filter: blur(14px) saturate(160%);
+	-webkit-backdrop-filter: blur(14px) saturate(160%);
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+	animation: onetimeFadeIn 0.15s ease;
+}
+.voice-cancel,
+.voice-send {
+	flex: none;
+	width: 2.2rem;
+	height: 2.2rem;
+	border-radius: 50%;
+	border: none;
+	display: grid;
+	place-items: center;
+	padding: 0.45rem;
+	cursor: pointer;
+	color: inherit;
+	background: rgba(255, 255, 255, 0.08);
+}
+.voice-send {
+	background: var(--accent);
+	color: #fff;
+	padding: 0.5rem;
+}
+.voice-cancel svg,
+.voice-send svg {
+	width: 100%;
+	height: 100%;
+}
+.voice-rec-dot {
+	flex: none;
+	width: 0.6rem;
+	height: 0.6rem;
+	border-radius: 50%;
+	background: var(--danger-color);
+	animation: voiceDot 1.1s ease-in-out infinite;
+}
+@keyframes voiceDot {
+	50% {
+		opacity: 0.3;
+		scale: 0.8;
+	}
+}
+.voice-rec-time {
+	flex: none;
+	font-size: 0.9rem;
+	font-variant-numeric: tabular-nums;
+	min-width: 2.6rem;
+}
+.voice-rec-bars {
+	flex: 1;
+	min-width: 0;
+	height: 1.6rem;
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 2px;
+	overflow: hidden;
+}
+.voice-rec-bars span {
+	flex: none;
+	width: 3px;
+	border-radius: 2px;
+	background: currentColor;
+	opacity: 0.85;
+	transition: height 0.1s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+	.voice-rec-dot {
+		animation: none;
+	}
+}
+
+/* ── Videos ──────────────────────────────────────────────────────────── */
+.msg-video {
+	background: #111;
+}
+.video-play,
+.attach-video {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	translate: -50% -50%;
+	width: 3rem;
+	height: 3rem;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	padding: 0.8rem 0.7rem 0.8rem 0.9rem;
+	background: rgba(20, 20, 20, 0.6);
+	backdrop-filter: blur(6px);
+	-webkit-backdrop-filter: blur(6px);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+.attach-video {
+	width: 1.9rem;
+	height: 1.9rem;
+	padding: 0.45rem 0.4rem 0.45rem 0.5rem;
+}
+.chat-message .video-play svg,
+.attach-video svg {
+	width: 100%;
+	height: 100%;
+	color: #fff;
+}
+.video-length {
+	position: absolute;
+	left: 0.55rem;
+	bottom: 0.55rem;
+	font-size: 0.7rem;
+	color: #fff;
+	padding: 0.1rem 0.5rem;
+	border-radius: 1rem;
+	background: rgba(20, 20, 20, 0.6);
+	font-variant-numeric: tabular-nums;
+}
+.media-viewer video {
+	max-width: calc(100vw - 2rem);
+	max-height: calc(100dvh - 6rem);
+	border-radius: 1rem;
+	background: #000;
+	box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+/* ── Songs ───────────────────────────────────────────────────────────── */
+.chat-message.has-media:has(.song-card) {
+	width: min(18rem, 76vw);
+	padding: 0.5rem 0.55rem 1.5rem;
+}
+.song-card {
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	width: 100%;
+}
+.song-cover {
+	flex: none;
+	width: 3.2rem;
+	height: 3.2rem;
+	border-radius: 0.9rem;
+	overflow: hidden;
+	display: grid;
+	place-items: center;
+	background: linear-gradient(145deg, var(--accent), #ff9a5a);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.25),
+		0 3px 8px rgba(0, 0, 0, 0.18);
+}
+.outgoing .song-cover {
+	background: rgba(255, 255, 255, 0.92);
+}
+.song-cover img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.chat-message .song-cover svg {
+	width: 1.5rem;
+	height: 1.5rem;
+	color: #fff;
+}
+.chat-message.outgoing .song-cover svg {
+	color: var(--accent);
+}
+.song-names {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	line-height: 1.3;
+}
+.song-title {
+	font-weight: 600;
+	font-size: 0.9rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.song-artist {
+	font-size: 0.75rem;
+	opacity: 0.75;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.song-play {
+	flex: none;
+	width: 2.4rem;
+	height: 2.4rem;
+	border-radius: 50%;
+	border: none;
+	padding: 0.6rem;
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+	background: rgba(0, 0, 0, 0.08);
+	color: inherit;
+}
+.outgoing .song-play {
+	background: rgba(255, 255, 255, 0.18);
+}
+.song-play:disabled {
+	cursor: default;
+}
+.chat-message .song-play svg {
+	width: 100%;
+	height: 100%;
+	color: currentColor;
+}
+.song-play .media-progress {
+	position: static;
+	translate: none;
+	width: 100%;
+	height: 100%;
+	background: transparent;
+}
+.song-eq {
+	flex: none;
+}
+.attach-song-cover {
+	grid-row: span 2;
+	width: 1.9rem !important;
+	height: 1.9rem !important;
+	border-radius: 0.45rem;
+	object-fit: cover;
+}
+
+/* the six soft bars */
+.equalizer {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 2px;
+	height: 1rem;
+	width: calc(6 * 3px + 5 * 2px);
+}
+.equalizer span {
+	flex: 1;
+	height: 100%;
+	border-radius: 2px;
+	background: currentColor;
+	transform-origin: bottom;
+	transform: scaleY(0.18);
+	will-change: transform;
+}
+.music-row .equalizer {
+	color: var(--accent);
+}
+
+/* ── The bar under the header ────────────────────────────────────────── */
+.music-bar {
+	/* right under the header, no gap (the chat's header is not sticky-scrolled: it is the top of its column) */
+	position: relative;
+	width: calc(100% - 2 * var(--edge));
+	margin: 0 auto;
+	z-index: 101;
+	background-color: var(--header-color);
+	color: var(--text-secondary-color);
+	border-top: 1px solid var(--glass-border);
+	border-radius: 0 0 1rem 1rem;
+	box-shadow: var(--light-shadow);
+	overflow: hidden;
+	user-select: none;
+}
+/* the pinned bar under it: one piece with it */
+.music-bar.attached-below {
+	border-radius: 0;
+}
+.music-row {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	height: 3rem;
+	padding: 0 0.6rem 0 0.75rem;
+}
+.music-open {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	padding: 0;
+	text-align: start;
+	cursor: pointer;
+}
+.music-cover-small {
+	flex: none;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 0.55rem;
+	object-fit: cover;
+}
+.music-cover-empty {
+	display: grid;
+	place-items: center;
+	background: linear-gradient(145deg, var(--accent), #ff9a5a);
+	color: #fff;
+}
+.music-cover-empty svg {
+	width: 55%;
+	height: 55%;
+}
+.music-row-names {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	line-height: 1.25;
+}
+.music-title {
+	font-size: 0.85rem;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.music-artist {
+	font-size: 0.72rem;
+	opacity: 0.7;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.music-btn {
+	flex: none;
+	width: 2rem;
+	height: 2rem;
+	border: none;
+	border-radius: 50%;
+	padding: 0.45rem;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	display: grid;
+	place-items: center;
+}
+.music-btn:hover {
+	background: rgba(255, 255, 255, 0.08);
+}
+.music-btn svg {
+	width: 100%;
+	height: 100%;
+}
+.music-close {
+	opacity: 0.7;
+	padding: 0.55rem;
+}
+.music-progress {
+	position: absolute;
+	left: 0;
+	bottom: 0;
+	height: 2px;
+	background: var(--accent);
+	transition: width 0.25s linear;
+}
+.music-bar.expanded .music-progress {
+	display: none;
+}
+
+/* pulled down */
+.music-expanded {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 1.6rem 1.25rem 0.4rem;
+	animation: musicOpen 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes musicOpen {
+	from {
+		opacity: 0;
+		transform: translateY(-10px);
+	}
+}
+.music-cover-wrap {
+	position: relative;
+	width: min(12rem, 52vw);
+	aspect-ratio: 1;
+	margin-bottom: 0.5rem;
+}
+/* the glow: the cover's own edge color, soft, a little stronger on the beat */
+.music-cover-glow {
+	position: absolute;
+	inset: 6%;
+	border-radius: 1.6rem;
+	filter: blur(22px);
+	opacity: 0.32;
+	will-change: opacity, transform;
+}
+.music-cover-big {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	border-radius: 1.4rem;
+	object-fit: cover;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.2),
+		0 8px 22px rgba(0, 0, 0, 0.25);
+}
+.music-names {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	max-width: 100%;
+	text-align: center;
+}
+.music-names .music-title {
+	font-size: 1rem;
+	max-width: 100%;
+}
+.music-names .music-artist {
+	font-size: 0.8rem;
+	max-width: 100%;
+}
+.music-seek {
+	width: min(20rem, 100%);
+	-webkit-appearance: none;
+	appearance: none;
+	height: 4px;
+	border-radius: 2px;
+	background: linear-gradient(to right, var(--accent) var(--done, 0%), rgba(255, 255, 255, 0.18) var(--done, 0%));
+	cursor: pointer;
+}
+.music-seek::-webkit-slider-thumb {
+	-webkit-appearance: none;
+	width: 0.85rem;
+	height: 0.85rem;
+	border-radius: 50%;
+	background: #fff;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.music-seek::-moz-range-thumb {
+	width: 0.85rem;
+	height: 0.85rem;
+	border: none;
+	border-radius: 50%;
+	background: #fff;
+}
+.music-times {
+	width: min(20rem, 100%);
+	display: flex;
+	justify-content: space-between;
+	font-size: 0.7rem;
+	opacity: 0.7;
+	font-variant-numeric: tabular-nums;
+}
+.music-controls {
+	display: flex;
+	align-items: center;
+	gap: 1.25rem;
+}
+.music-controls .music-btn {
+	width: 2.4rem;
+	height: 2.4rem;
+	padding: 0.55rem;
+}
+.music-controls .music-btn-main {
+	width: 3.2rem;
+	height: 3.2rem;
+	padding: 0.85rem;
+	background: var(--accent);
+	color: #fff;
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.3),
+		0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.music-controls .music-btn-main:hover {
+	background: var(--accent);
+}
+
+/* under the lists' header (no chat open) */
+.main-header.with-music {
+	border-radius: 1rem 1rem 0 0;
+}
+/* (the wrapper is only for placing it: the bar sticks under the lists' header as they scroll) */
+.lists-music {
+	display: contents;
+}
+.lists-music .music-bar {
+	position: sticky;
+	top: calc(var(--edge-top) + 4rem);
+	z-index: 199;
+}
+@media (prefers-reduced-motion: reduce) {
+	.music-cover-glow {
+		transform: none !important;
+	}
+}
+
+/* ── Albums ──────────────────────────────────────────────────────────── */
+.msg-album {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 100%;
+	border-radius: 1.45rem;
+	overflow: hidden;
+}
+.outgoing .msg-album {
+	border-bottom-right-radius: 0.4rem;
+}
+.incoming .msg-album {
+	border-bottom-left-radius: 0.4rem;
+}
+.album-row {
+	display: flex;
+	gap: 2px;
+	width: 100%;
+	max-height: 14rem;
+}
+.album-cell {
+	position: relative;
+	flex-basis: 0;
+	min-width: 0;
+	overflow: hidden;
+	border: none;
+	padding: 0;
+	background: rgba(0, 0, 0, 0.12);
+	cursor: pointer;
+	display: block;
+}
+.album-cell img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+/* (a cell of an album being sent holds the one-file view: it fills the cell) */
+.album-cell .msg-photo {
+	position: absolute;
+	inset: 0;
+	aspect-ratio: auto !important;
+	border-radius: 0;
+}
+.video-play.small {
+	width: 2.2rem;
+	height: 2.2rem;
+	padding: 0.55rem 0.45rem 0.55rem 0.65rem;
+}
+.album-cell .video-length {
+	left: 0.35rem;
+	bottom: 0.35rem;
+}
+.chat-message.has-media:has(.msg-album) {
+	width: min(20rem, 80vw);
+}
+
+/* the viewer's way through an album */
+.media-viewer-count {
+	position: absolute;
+	top: max(1.1rem, env(safe-area-inset-top, 0px));
+	left: 50%;
+	translate: -50% 0;
+	color: #fff;
+	font-size: 0.85rem;
+	background: rgba(40, 40, 40, 0.7);
+	padding: 0.25rem 0.75rem;
+	border-radius: 1rem;
+	font-variant-numeric: tabular-nums;
+}
+.media-viewer-prev,
+.media-viewer-next {
+	position: absolute;
+	top: 50%;
+	translate: 0 -50%;
+}
+.media-viewer-prev {
+	left: 0.75rem;
+}
+.media-viewer-next {
+	right: 0.75rem;
+}
+.media-viewer-next svg {
+	transform: scaleX(-1);
+}
+
+/* files dragged over the chat */
+.drop-overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 600;
+	display: grid;
+	place-items: center;
+	background: rgba(20, 20, 20, 0.35);
+	backdrop-filter: blur(4px);
+	-webkit-backdrop-filter: blur(4px);
+	pointer-events: none;
+	animation: onetimeFadeIn 0.15s ease;
+}
+.drop-card {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 1rem 1.5rem;
+	border-radius: 1.5rem;
+	border: 2px dashed rgba(255, 255, 255, 0.7);
+	color: #fff;
+	font-weight: 600;
+	background: var(--header-glass-bg-color);
+	box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+}
+.drop-card svg {
+	width: 1.5rem;
+	height: 1.5rem;
+}

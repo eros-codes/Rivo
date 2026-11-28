@@ -4,12 +4,18 @@ import { id, nullableId, optionalId, pageSize, queryDate } from "./common.ts";
 
 export const ConversationIdParam = z.object({ id: id("Invalid conversation id") });
 
-/** A page of a chat: up to `limit` messages older than (before, beforeId). */
+/**
+ * A page of a chat: up to `limit` messages older than (before, beforeId).
+ * With `until` (a message's id), it reaches back far enough to include that
+ * message, in one answer: to the start of the `limit`-sized block it is in,
+ * counting blocks from the chat's first message (for jumping to it).
+ */
 export const messagesPage = (fallback: number, max: number) =>
 	z.object({
 		limit: pageSize(fallback, max),
 		before: queryDate("Invalid before date"),
 		beforeId: optionalId("Invalid beforeId"),
+		until: optionalId("Invalid until"),
 	});
 export type PageQuery = z.output<ReturnType<typeof messagesPage>>;
 

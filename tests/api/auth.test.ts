@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import jwt from "jsonwebtoken";
 import { closeDb, startServer, type Mail, type TestServer } from "../support/backend.ts";
-import { Api, newUser, sleep, uniq } from "../support/client.ts";
+import { Api, newUser, sleep, TestUser, uniq } from "../support/client.ts";
 
 let srv: TestServer;
 before(async () => {
@@ -159,6 +159,28 @@ test("sign-up never tells whether an email has an account", async () => {
 	// send-code only takes an email address
 	assert.equal((await anon.post("/api/auth/send-code", { identifier: a.username })).status, 400);
 	assert.equal((await anon.post<"POST /api/auth/verify-code">("/api/auth/verify-code", { email: a.email, code: "123456" })).status, 400);
+});
+
+test("one account per mailbox: Gmail's dots, \"+…\" and googlemail.com reach the same one", async () => {
+	const name = uniq("mb").replace(/[^a-z0-9]/g, "").slice(0, 10);
+	const a = new TestUser(srv.base);
+	await a.signup({ name: "Mia", email: `${name}@gmail.com`, username: uniq("mia"), password: "password123" });
+	const anon = new Api(srv.base);
+	for (const other of [`${name.slice(0, 3)}.${name.slice(3)}@gmail.com`, `${name}+second@gmail.com`, `${name.toUpperCase()}@googlemail.com`]) {
+		const before = (await anon.mails()).length;
+		assert.equal((await anon.post("/api/auth/send-code", { email: other })).status, 200);
+		const mails = (await anon.mails()).slice(before).filter((m) => m.to === other);
+		assert.equal(mails.length, 1, other);
+		assert.match(mails[0]!.subject, /already have/, `${other}: told it has an account, no code`);
+		assert.doesNotMatch(mails[0]!.text, /\b\d{6}\b/);
+	}
+	// signing in or resetting with another way of writing it finds the same account
+	assert.equal((await anon.post("/api/auth/login", { identifier: `${name.slice(0, 2)}.${name.slice(2)}@gmail.com`, password: "password123" })).status, 200);
+	// elsewhere a dot is part of the name: two different people
+	const b = new TestUser(srv.base);
+	await b.signup({ name: "Dot", email: `${name}@test.io`, username: uniq("dot"), password: "password123" });
+	const c = new TestUser(srv.base);
+	await c.signup({ name: "Dot2", email: `${name.slice(0, 3)}.${name.slice(3)}@test.io`, username: uniq("dot"), password: "password123" });
 });
 
 test("a long crafted email address is refused at once (no catastrophic backtracking)", async () => {

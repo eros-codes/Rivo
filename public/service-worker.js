@@ -1,10 +1,10 @@
 "use strict";
 (() => {
   // <define:__SHELL_ASSETS__>
-  var define_SHELL_ASSETS_default = ["/app/boot-MNXGXJFJ.js", "/app/chat-ZN7HGDUN.js", "/app/chunks/chunk-QDB3USIM.js", "/app/chunks/chunk-MF5HCBSF.js", "/app/chunks/chunk-XH4CFL6E.js", "/app/chunks/chunk-Y3PLPXYM.js", "/app/chat-VLQOHN3R.css"];
+  var define_SHELL_ASSETS_default = ["/app/boot-MNXGXJFJ.js", "/app/chat-D6III67D.js", "/app/chunks/chunk-QDB3USIM.js", "/app/chunks/chunk-DHRMJOMZ.js", "/app/chunks/chunk-XH4CFL6E.js", "/app/chunks/chunk-Y3PLPXYM.js", "/app/chat-HJMJSNGD.css"];
 
   // client/sw/service-worker.ts
-  var SHELL_CACHE = `rivo-shell-${"0072e09d04a3"}`;
+  var SHELL_CACHE = `rivo-shell-${"c20e1da64694"}`;
   var FONT_CACHE = "rivo-fonts-v1";
   var CHAT_PAGE = "/chat/";
   var ICON = "/assets/icons/Icon-192.png";

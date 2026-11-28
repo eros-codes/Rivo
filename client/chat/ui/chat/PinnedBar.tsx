@@ -3,10 +3,10 @@
 // the one before it. The pin icon opens the list of all of them.
 import type { PinnedItem } from "../../../shared/api/types";
 import { Icons } from "../../../shared/ui/icons";
-import { LOCKED_CAPSULE_PREVIEW } from "../../state/contactModel";
+import { LOCKED_CAPSULE_PREVIEW, withKind } from "../../state/contactModel";
 
 export function pinnedText(p: PinnedItem): string {
-	return p.text === null ? LOCKED_CAPSULE_PREVIEW : p.text.replace(/\s+/g, " ").trim();
+	return p.text === null ? LOCKED_CAPSULE_PREVIEW : withKind(p.kind, p.text);
 }
 
 /** Which of (at most) three bars is the long one. */

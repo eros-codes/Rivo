@@ -43,7 +43,7 @@ export function csrfToken(): string {
 type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
 export interface RequestOptions {
-	/** JSON body, or FormData for uploads */
+	/** JSON body, FormData for uploads, or bytes (a Blob: sent as application/octet-stream) */
 	body?: unknown;
 	signal?: AbortSignal;
 	/** survives the page being closed (used for the undo window) */
@@ -67,6 +67,9 @@ export async function request<T>(method: Method, url: string, opts: RequestOptio
 	const headers: Record<string, string> = { Accept: "application/json", ...(headerProvider?.() ?? {}), ...opts.headers };
 	let body: BodyInit | undefined;
 	if (opts.body instanceof FormData) {
+		body = opts.body;
+	} else if (opts.body instanceof Blob) {
+		headers["Content-Type"] = "application/octet-stream";
 		body = opts.body;
 	} else if (opts.body !== undefined) {
 		headers["Content-Type"] = "application/json";
@@ -117,6 +120,7 @@ export const http = {
 	get: <T>(url: string, opts?: RequestOptions) => request<T>("GET", url, opts),
 	post: <T>(url: string, body?: unknown, opts?: RequestOptions) => request<T>("POST", url, { ...opts, body }),
 	patch: <T>(url: string, body?: unknown, opts?: RequestOptions) => request<T>("PATCH", url, { ...opts, body }),
+	put: <T>(url: string, body?: unknown, opts?: RequestOptions) => request<T>("PUT", url, { ...opts, body }),
 	del: <T>(url: string, body?: unknown, opts?: RequestOptions) => request<T>("DELETE", url, { ...opts, body }),
 };
 

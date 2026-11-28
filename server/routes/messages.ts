@@ -11,6 +11,7 @@ import {
 	editMessageAs,
 	type Actor,
 	forwardMessagesAs,
+	markPlayedAs,
 	sendMessageAs,
 	statusFor,
 	togglePinAs,
@@ -199,6 +200,17 @@ router.post("/:id/pin", requireAuth, async (req, res) => {
 	const result = await togglePinAs(actorOf(req), { messageId: params.id });
 	if ("error" in result) return void res.status(statusFor(result)).json({ error: result.error });
 	return void reply(res, "POST /api/messages/:id/pin", { isPinned: result.isPinned });
+});
+
+// The recipient played or opened a file (a voice message's "listened").
+// Not out of the budget: it happens once per message, and only as often as
+// files arrive.
+router.post("/:id/played", requireAuth, async (req, res) => {
+	const params = parse(res, MessageParam, req.params);
+	if (!params) return;
+	const result = await markPlayedAs(actorOf(req), { messageId: params.id });
+	if ("error" in result) return void res.status(statusFor(result)).json({ error: result.error });
+	return void reply(res, "POST /api/messages/:id/played", { success: true, playedAt: result.playedAt });
 });
 
 export default router;

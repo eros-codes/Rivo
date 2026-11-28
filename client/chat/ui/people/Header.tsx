@@ -125,9 +125,9 @@ function SearchBox() {
 	);
 }
 
-export function Header({ hidden }: { hidden: boolean }) {
+export function Header({ hidden, withMusic = false }: { hidden: boolean; withMusic?: boolean }) {
 	return (
-		<header className="main-header" style={hidden ? { display: "none" } : undefined}>
+		<header className={`main-header${withMusic ? " with-music" : ""}`} style={hidden ? { display: "none" } : undefined}>
 			<SettingsMenu />
 			<SearchBox />
 			<span className="add-friends" {...pressable(() => openDialog("addContact"))} aria-label="Add contact">

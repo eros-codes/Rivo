@@ -8,12 +8,15 @@ import { randomId } from "../../shared/lib/ids";
 import { applyWire, updateExisting } from "../state/chatModel";
 import { getRow, patchRow, toPreview } from "../state/contactModel";
 import { outbox } from "../state/stores";
-import type { ForwardSource, Pending, ReplyRef } from "../state/types";
+import type { ForwardSource, Pending, PendingFile, ReplyRef } from "../state/types";
 import { showToast } from "./feedback";
 import { serverNow } from "./clock";
 import * as realtime from "./realtime";
 import { stopTyping } from "./typing";
 import { MESSAGE_MAX_LENGTH } from "../../../shared/limits.ts";
+import { ALBUM_KINDS, ALBUM_MAX } from "../../../shared/media.ts";
+import { attachmentsApi } from "../../shared/api/endpoints";
+import { adoptPicture, adoptSound, type LocalFile, upload, UploadRefused, type UploadHandle } from "./media";
 
 /** (the protocol's limit: shared/limits.ts) */
 export const MAX_LENGTH = MESSAGE_MAX_LENGTH;
@@ -34,9 +37,103 @@ function removePending(clientIds: string[]): void {
 	});
 }
 
+// ─── Files ────────────────────────────────────────────────────────────────
+// The bytes of a file being sent stay in memory (not in the stored outbox:
+// after a reload only a file the server already has can still be sent).
+
+interface Upload {
+	file: LocalFile;
+	handle: UploadHandle;
+	abort: AbortController;
+	running: boolean;
+}
+/** clientId → its files' uploads (several for an album), in order */
+const uploads = new Map<string, Upload[]>();
+/** At most this many uploads at once (the rest wait their turn). */
+const PARALLEL_UPLOADS = 2;
+
+function patchFile(clientId: string, index: number, patch: Partial<PendingFile>): void {
+	outbox.set((s) => {
+		const p = s[clientId];
+		if (!p?.files?.[index]) return s;
+		const files = p.files.map((f, i) => (i === index ? { ...f, ...patch } : f));
+		return { ...s, [clientId]: { ...p, files } };
+	});
+}
+
+/** A picture this device is sending (its video's poster, its song's cover): its own copy, to show meanwhile. */
+export function localPicture(clientId: string, index = 0): string | null {
+	const f = uploads.get(clientId)?.[index]?.file;
+	if (!f) return null;
+	return f.kind === "video" || f.kind === "audio" ? (f.posterUrl ?? null) : f.url;
+}
+
+/** All files of a message are on the server. */
+const allReady = (p: Pending) => !p.files || p.files.every((f) => f.ready);
+
+function runUploads(): void {
+	const box = outbox.get();
+	let running = [...uploads.values()].flat().filter((u) => u.running).length;
+	const waiting = Object.values(box)
+		.filter((p) => p.files && !allReady(p) && p.status !== "failed" && uploads.has(p.clientId))
+		.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+	for (const p of waiting) {
+		const list = uploads.get(p.clientId)!;
+		for (let i = 0; i < list.length; i++) {
+			if (running >= PARALLEL_UPLOADS) return;
+			if (list[i]!.running || p.files![i]?.ready) continue;
+			running++;
+			void startUpload(p.clientId, i);
+		}
+	}
+}
+
+async function startUpload(clientId: string, index: number): Promise<void> {
+	const u = uploads.get(clientId)?.[index];
+	const p = outbox.get()[clientId];
+	if (!u || !p?.files?.[index] || u.running) return;
+	u.running = true;
+	try {
+		const id = await upload(p.conversationId, u.file, {
+			signal: u.abort.signal,
+			handle: u.handle,
+			onProgress: (fraction) => patchFile(clientId, index, { progress: fraction, uploadId: u.handle.id }),
+		});
+		patchFile(clientId, index, { ready: true, progress: 1, uploadId: id });
+	} catch (e) {
+		if ((e as Error)?.name !== "AbortError") {
+			// (one file refused: the message stays here, failed, with the others' uploads kept for Retry)
+			for (const other of uploads.get(clientId) ?? []) if (other !== u) other.abort.abort();
+			for (const other of uploads.get(clientId) ?? []) if (other !== u) other.abort = new AbortController();
+			setPending(clientId, { status: "failed", error: e instanceof UploadRefused ? e.message : "Upload failed" });
+		}
+	} finally {
+		u.running = false;
+		runUploads();
+		void pump();
+	}
+}
+
+/** What this device already has of a sent file becomes the message's (no download of it again). */
+function adoptLocal(f: LocalFile, a: { id: number }): void {
+	if (!f.url) return;
+	if (f.kind === "voice") adoptSound(a.id, f.url);
+	else if (f.kind === "video" || f.kind === "audio") {
+		// its poster is the message's poster; the video itself streams from the server
+		if (f.posterUrl) adoptPicture(-a.id, f.posterUrl);
+		const url = f.url;
+		window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+	} else adoptPicture(a.id, f.url);
+}
+
 /** The server has the message: it leaves the outbox and joins the chat. */
 function delivered(m: WireMessage, clientId: string | null = m.clientId ?? null): void {
-	if (clientId) removePending([clientId]);
+	if (clientId) {
+		const list = uploads.get(clientId);
+		if (list && !m.isDeleted) list.forEach((u, i) => m.attachments[i] && adoptLocal(u.file, m.attachments[i]!));
+		uploads.delete(clientId);
+		removePending([clientId]);
+	}
 	updateExisting(m.conversationId, (c) => applyWire(c, [m]));
 	// a re-send of a message that was deleted in the meantime: nothing to show
 	if (m.isDeleted) return;
@@ -54,6 +151,8 @@ function payloadOf(p: Pending): SendPayload {
 	const out: SendPayload = { conversationId: p.conversationId, text: p.text, clientId: p.clientId };
 	if (p.replyTo) out.replyToId = p.replyTo.id;
 	if (p.forwardOf !== null) out.forwardOf = p.forwardOf;
+	if (p.files?.length === 1 && p.files[0]!.uploadId) out.attachmentId = p.files[0]!.uploadId;
+	else if (p.files && p.files.length > 1) out.attachmentIds = p.files.map((f) => f.uploadId!).filter(Boolean);
 	if (p.isOneTime) out.isOneTime = true;
 	if (p.isTimeCapsule && p.scheduledFor) {
 		out.isTimeCapsule = true;
@@ -141,6 +240,8 @@ export function holdSends(until: Promise<void>): void {
 export async function pump(): Promise<void> {
 	if (pumping) return;
 	pumping = true;
+	// the next one is a file still uploading: its upload starts the sender again when it is done
+	let waitingForUpload = false;
 	try {
 		await gate;
 		while (realtime.isConnected()) {
@@ -149,6 +250,16 @@ export async function pump(): Promise<void> {
 				.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
 			const next = queued[0];
 			if (!next) break;
+			// a file goes once all of it is on the server; what was written after it waits (the order holds)
+			if (next.files && !allReady(next)) {
+				if (!uploads.has(next.clientId)) {
+					setPending(next.clientId, { status: "failed", error: "The file did not finish uploading before the page closed. Choose it again." });
+					continue;
+				}
+				runUploads();
+				waitingForUpload = true;
+				break;
+			}
 			const result = next.batchId
 				? await sendBatch(queued.filter((p) => p.batchId === next.batchId))
 				: await sendOne(next);
@@ -159,7 +270,7 @@ export async function pump(): Promise<void> {
 		pumping = false;
 	}
 	// something was added while the last request was out
-	if (realtime.isConnected() && Object.values(outbox.get()).some((p) => p.status === "queued")) void pump();
+	if (!waitingForUpload && realtime.isConnected() && Object.values(outbox.get()).some((p) => p.status === "queued")) void pump();
 }
 
 /** After reconnecting: messages that failed only for lack of an answer go again. */
@@ -189,6 +300,74 @@ function unarchive(convId: number): void {
 /** Local time for ordering (the server's clock, so it sorts with its messages). */
 function stamp(offsetMs = 0): string {
 	return serverNow(offsetMs);
+}
+
+const pendingFile = (f: LocalFile): PendingFile => ({
+	kind: f.kind,
+	name: f.name,
+	size: f.blob.size,
+	width: f.width,
+	height: f.height,
+	durationMs: f.meta?.durationMs,
+	waveform: f.meta?.waveform,
+	uploadId: null,
+	ready: false,
+	progress: 0,
+});
+
+/**
+ * Puts files in the outbox and starts uploading them. Photos and videos
+ * picked together go as albums (up to ALBUM_MAX in one message); anything
+ * else, and anything one-time, goes one per message. `caption` goes with
+ * the last message, the reply with the first.
+ */
+export function sendFiles(convId: number, files: LocalFile[], caption: string, opts: SendOptions = {}): boolean {
+	if (files.length === 0) return false;
+	const text = caption.trim();
+	if (text.length > MAX_LENGTH) {
+		showToast(`A caption can be at most ${MAX_LENGTH} characters.`, { icon: "error" });
+		return false;
+	}
+	let replyTo: ReplyRef | null = null;
+	if (opts.replyTo && opts.replyTo.text !== null) replyTo = { id: opts.replyTo.id, senderId: opts.replyTo.senderId, text: opts.replyTo.text ?? "" };
+	// group: consecutive photos / videos together (an album can't be one-time)
+	const groups: LocalFile[][] = [];
+	for (const f of files) {
+		const last = groups[groups.length - 1];
+		const albumable = ALBUM_KINDS.includes(f.kind) && !opts.isOneTime;
+		if (last && albumable && last.length < ALBUM_MAX && last.every((x) => ALBUM_KINDS.includes(x.kind))) last.push(f);
+		else groups.push([f]);
+	}
+	const added: Record<string, Pending> = {};
+	groups.forEach((group, i) => {
+		const p: Pending = {
+			clientId: randomId(),
+			conversationId: convId,
+			text: i === groups.length - 1 ? text : "",
+			createdAt: stamp(i),
+			replyTo: i === 0 ? replyTo : null,
+			forwardedFrom: null,
+			forwardOf: null,
+			isOneTime: !!opts.isOneTime,
+			isTimeCapsule: !!opts.scheduledFor,
+			scheduledFor: opts.scheduledFor ?? null,
+			status: "queued",
+			error: null,
+			batchId: null,
+			files: group.map(pendingFile),
+		};
+		uploads.set(
+			p.clientId,
+			group.map((f) => ({ file: f, handle: { id: null }, abort: new AbortController(), running: false })),
+		);
+		added[p.clientId] = p;
+	});
+	outbox.set((s) => ({ ...s, ...added }));
+	stopTyping();
+	unarchive(convId);
+	runUploads();
+	void pump();
+	return true;
 }
 
 export interface SendOptions {
@@ -246,6 +425,7 @@ export function forwardTo(convId: number, items: ForwardSource[], extraText = ""
 			replyTo: null,
 			forwardedFrom: item.forwardedFrom,
 			forwardOf: item.sourceId,
+			forwardKind: item.kind,
 			isOneTime: false,
 			isTimeCapsule: false,
 			scheduledFor: null,
@@ -282,6 +462,7 @@ export function forwardTo(convId: number, items: ForwardSource[], extraText = ""
 
 export function retry(clientId: string): void {
 	setPending(clientId, { status: "queued", error: null, batchId: null });
+	runUploads();
 	void pump();
 }
 
@@ -289,4 +470,17 @@ export function discard(clientId: string): void {
 	const p = outbox.get()[clientId];
 	if (!p || p.status === "sending") return;
 	removePending([clientId]);
+	const list = uploads.get(clientId) ?? [];
+	uploads.delete(clientId);
+	(p.files ?? []).forEach((f, i) => {
+		const u = list[i];
+		if (u) {
+			u.abort.abort();
+			if (u.file.url) window.setTimeout(() => URL.revokeObjectURL(u.file.url!), 1000);
+			if (u.file.posterUrl) window.setTimeout(() => URL.revokeObjectURL(u.file.posterUrl!), 1000);
+		}
+		// an upload the server already has (or part of it) is dropped there too
+		const id = u?.handle.id ?? f.uploadId;
+		if (id) attachmentsApi.remove(id).catch(() => undefined);
+	});
 }

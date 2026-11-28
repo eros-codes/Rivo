@@ -299,3 +299,42 @@ test("the header says online / last seen under the name; scrolled up, new messag
 	await B.context.close();
 	await expect(status).toHaveText(/^last seen /, { timeout: 20_000 });
 });
+
+test("in-app banners: a chat that keeps writing does not hold another chat's banner back", async ({ browser }) => {
+	const [ann, ben, cara] = await people("Ann", "Ben", "Cara");
+	const ab = await connect(ann!, ben!);
+	const ac = await connect(ann!, cara!);
+	const { page } = await open(browser, ann!);
+	const start = Date.now();
+	await say(ben!, ab, "ben 0");
+	await say(cara!, ac, "cara here");
+	// Ben keeps writing, a message a second
+	let writing = true;
+	const ben2 = (async () => {
+		for (let i = 1; writing && i <= 10; i++) {
+			await page.waitForTimeout(1000);
+			await say(ben!, ab, `ben ${i}`);
+		}
+	})();
+	await page.locator(".in-app-notif .notif-text", { hasText: "cara here" }).waitFor({ timeout: 15_000 });
+	writing = false;
+	await ben2;
+	expect(Date.now() - start, "Cara's banner came while Ben was still writing").toBeLessThan(5000);
+});
+
+test("the newest message stays clear of the message box as it grows", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	await say(ben!, ab, "hello there");
+	const { page } = await open(browser, ann!);
+	await openChat(page, "Ben");
+	const gap = () =>
+		page.evaluate(() => {
+			const last = [...document.querySelectorAll(".chat .chat-message")].pop()!.getBoundingClientRect();
+			return Math.round(document.querySelector(".chat-send-message")!.getBoundingClientRect().top - last.bottom);
+		});
+	await expect.poll(gap).toBeGreaterThanOrEqual(0);
+	await page.fill("textarea.message-input", "one\ntwo\nthree\nfour");
+	await page.waitForTimeout(500);
+	expect(await gap(), "not under the taller box").toBeGreaterThanOrEqual(0);
+});

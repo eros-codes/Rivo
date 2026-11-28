@@ -1,6 +1,6 @@
 // Contact rows: how they are named, previewed, sorted and placed, and the
 // functions that change the contact list.
-import type { ContactRow, LiveMessage, MessagePreview, Person } from "../../shared/api/types";
+import type { ContactRow, LiveMessage, MessageKind, MessagePreview, Person } from "../../shared/api/types";
 import { timeAgo } from "../../shared/lib/time";
 import { contacts } from "./stores";
 import type { Pending, Section } from "./types";
@@ -46,8 +46,26 @@ export function presenceText(row: ContactRow, now = Date.now()): string {
 export const LOCKED_CAPSULE_PREVIEW = "Time capsule 🔒";
 export const ONE_TIME_PREVIEW = "One-time message";
 
+/** What a file is called where its text would go (a list preview, a quote). */
+export const KIND_PREVIEW: Record<Exclude<MessageKind, "text">, string> = {
+	voice: "🎤 Voice message",
+	image: "📷 Photo",
+	video: "🎬 Video",
+	file: "📎 File",
+	audio: "🎵 Audio",
+	album: "🖼 Album",
+};
+
+/** A message's line in a preview: its text, and what it holds when it is a file. */
+export function withKind(kind: MessageKind | undefined, text: string | null): string {
+	const t = (text ?? "").replace(/\s+/g, " ").trim();
+	if (!kind || kind === "text") return t;
+	const label = KIND_PREVIEW[kind];
+	return t ? `${label.split(" ")[0]} ${t}` : label;
+}
+
 /** The line under a chat's name in the lists. */
-export function previewText(m: Pick<MessagePreview, "senderId" | "text" | "isTimeCapsule" | "isLocked" | "openedAt" | "isOneTime"> | null, meId: number | null): string {
+export function previewText(m: Pick<MessagePreview, "senderId" | "text" | "kind" | "isTimeCapsule" | "isLocked" | "openedAt" | "isOneTime"> | null, meId: number | null): string {
 	if (!m) return "";
 	const mine = m.senderId === meId;
 	if (m.isTimeCapsule && !mine) {
@@ -55,7 +73,7 @@ export function previewText(m: Pick<MessagePreview, "senderId" | "text" | "isTim
 		if (!m.text) return "Time capsule unlocked";
 	}
 	if (m.isOneTime && !mine) return ONE_TIME_PREVIEW;
-	return (m.text || "").replace(/\s+/g, " ").trim();
+	return withKind(m.kind, m.text);
 }
 
 /** A full message in its list-preview form. */
@@ -65,6 +83,7 @@ export function toPreview(m: LiveMessage): MessagePreview {
 		conversationId: m.conversationId,
 		senderId: m.senderId,
 		text: m.text,
+		kind: m.kind,
 		createdAt: m.createdAt,
 		isDeleted: false,
 		isEdited: m.isEdited,
@@ -92,7 +111,7 @@ export interface EffectiveLast {
 export function effectiveLast(row: ContactRow, pending: Pending | undefined, meId: number | null): EffectiveLast | null {
 	if (pending && (!row.lastMessage || pending.createdAt >= row.lastMessage.createdAt)) {
 		return {
-			text: pending.text.replace(/\s+/g, " ").trim(),
+			text: withKind((pending.files && pending.files.length > 1 ? "album" : pending.files?.[0]?.kind) ?? pending.forwardKind, pending.text),
 			at: pending.createdAt,
 			mine: true,
 			seen: false,

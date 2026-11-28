@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPrismaClient } from "../../server/prisma.ts";
 import type { ProcessStats } from "../../server/utils/processStats.ts";
@@ -84,6 +84,10 @@ export function testEnv(port: number, mailFile: string, extra: Env = {}): Env {
 		ENABLE_TRUST_PROXY: "",
 		SENTRY_DSN: "",
 		MAIL_CAPTURE_FILE: mailFile,
+		// each server its own attachments folder, next to its mail file
+		MEDIA_DIR: join(dirname(mailFile), "media"),
+		// (the tests are not about the disk of the computer they run on: the one that is sets its own)
+		MEDIA_DISK_MAX_PERCENT: "100",
 		BCRYPT_ROUNDS: "4",
 		HTTP_RATE_MAX: "100000",
 		AUTH_RATE_MAX: "100000",

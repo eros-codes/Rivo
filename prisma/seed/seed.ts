@@ -10,6 +10,7 @@ import bcrypt from "bcrypt";
 import { config } from "../../server/config.ts";
 import prisma from "../../server/prisma.ts";
 import { encryptMessage, generateDEK, initKeyStore, sealText, wrapDEK } from "../../server/utils/encryption.ts";
+import { emailKey } from "../../server/utils/userLookup.ts";
 import { MAIN, PASSWORD, chats, friends, mainList, people, saved, side, type Entry, type Keeping, type Line, type Opts } from "./data.ts";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -226,6 +227,7 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 				name: p.name,
 				username: p.username,
 				email: (p.email || `${p.username}@rivo.test`).toLowerCase(),
+				emailKey: emailKey(p.email || `${p.username}@rivo.test`),
 				bio: p.bio ?? null,
 				passwordHash,
 				privacyOnline: p.privacyOnline || "everyone",

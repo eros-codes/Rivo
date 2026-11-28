@@ -9,6 +9,10 @@ import type { ChangePassword, DeleteAccount, Privacy, PushSubscriptionInput, Pus
 import type { Login, Logout, Register, RequestPasswordReset, ResetPassword, SendCode, VerifyCode } from "./schemas/auth.ts";
 import type { AddContact, UpdateContact } from "./schemas/contacts.ts";
 import type { DeleteMessages, EditMessage, ForwardMessages, SendMessage } from "./schemas/messages.ts";
+import type { CreateAttachment } from "./schemas/media.ts";
+import type { MediaKind } from "./media.ts";
+
+export type { MediaKind };
 
 export type { Privacy };
 
@@ -57,6 +61,8 @@ export interface MessagePreview {
 	senderId: number;
 	/** null when the viewer may not read it (sealed capsule, someone else's one-time message) */
 	text: string | null;
+	/** "text" or what is attached (a sealed capsule is always "text" to its recipient) */
+	kind: MessageKind;
 	createdAt: string;
 	isDeleted: boolean;
 	isEdited: boolean;
@@ -98,8 +104,16 @@ export interface LiveMessage {
 	id: number;
 	conversationId: number;
 	senderId: number;
-	/** null while it is someone else's sealed time capsule */
+	/** null while it is someone else's sealed time capsule; a file's caption ("" without one) */
 	text: string | null;
+	/** "text", or what is attached. A sealed capsule is "text" to its recipient, whatever it holds */
+	kind: MessageKind;
+	/** the file, when there is one (never for a sealed capsule's recipient); an album's first */
+	attachment: WireAttachment | null;
+	/** every file, in order (an album has several) */
+	attachments: WireAttachment[];
+	/** when the recipient first played / opened it (a voice message's "listened") */
+	playedAt: string | null;
 	isSeen: boolean;
 	isEdited: boolean;
 	isPinned: boolean;
@@ -154,6 +168,7 @@ export interface ChangesResult {
 export interface PinnedItem {
 	id: number;
 	text: string | null;
+	kind: MessageKind;
 	senderId: number;
 	createdAt: string;
 }
@@ -214,6 +229,57 @@ export interface Seen {
 	unreadCount?: number;
 }
 
+/** What the sending device said about a file (a picture's size the server measured). */
+export interface MediaMeta {
+	name?: string;
+	durationMs?: number;
+	waveform?: number[];
+	width?: number;
+	height?: number;
+	title?: string;
+	artist?: string;
+	album?: string;
+}
+
+/** How far an upload is: `received` of `size` bytes; pieces of at most `pieceSize`. */
+export interface UploadState {
+	id: number;
+	status: "uploading" | "ready";
+	size: number;
+	received: number;
+	pieceSize: number;
+}
+
+/** "album": several photos / videos in one message */
+export type MessageKind = "text" | "album" | MediaKind;
+
+/** The file of a message, as the people of the chat see it. */
+export interface WireAttachment {
+	id: number;
+	kind: MediaKind;
+	mime: string;
+	/** bytes */
+	size: number;
+	meta: MediaMeta;
+	/**
+	 * a 16×16 JPEG (data: URL) of a picture: what is shown before it is
+	 * downloaded, and all a one-time picture shows until it is opened
+	 */
+	preview: string | null;
+	/** a video has a poster (GET /api/attachments/:id/poster) */
+	hasPoster: boolean;
+}
+
+/** An attachment as its uploader sees it. */
+export interface AttachmentView extends UploadState {
+	kind: MediaKind;
+	mime: string;
+	meta: MediaMeta;
+	/** a 16×16 JPEG (data: URL), for pictures once ready (a video's once it has a poster) */
+	preview: string | null;
+	hasPoster: boolean;
+}
+
 /** A plain "done". */
 export interface Done {
 	success: true;
@@ -265,6 +331,15 @@ export interface Endpoints {
 	"PATCH /api/messages/:id": { body: Omit<In<typeof EditMessage>, "messageId">; response: Done & Edited };
 	"DELETE /api/messages/:id": { response: Done };
 	"POST /api/messages/:id/pin": { response: Pinned };
+	"POST /api/messages/:id/played": { response: Done & { playedAt: string } };
+
+	// (the file itself, GET /api/attachments/:id, is not JSON)
+	"POST /api/attachments": { body: In<typeof CreateAttachment>; response: AttachmentView };
+	"GET /api/attachments/:id/upload": { response: UploadState };
+	"PUT /api/attachments/:id": { body: Blob | ArrayBuffer | Uint8Array; response: AttachmentView };
+	"DELETE /api/attachments/:id": { response: Done };
+	// (its answer, GET /api/attachments/:id/poster, is a JPEG)
+	"PUT /api/attachments/:id/poster": { body: Blob | ArrayBuffer | Uint8Array; response: AttachmentView };
 
 	"GET /api/push/publicKey": { response: { publicKey: string } };
 	"POST /api/push/subscribe": { body: In<typeof PushSubscriptionInput>; response: Done };

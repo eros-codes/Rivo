@@ -65,7 +65,7 @@ test("an older page goes in front, without duplicates or deleted ones", () => {
 });
 
 test("removing messages also takes them off the pinned list", () => {
-	const c = cache([msg(1), msg(2)], { pinned: [{ id: 2, text: "m2", senderId: 2, createdAt: at(2) }] });
+	const c = cache([msg(1), msg(2)], { pinned: [{ id: 2, text: "m2", kind: "text", senderId: 2, createdAt: at(2) }] });
 	const next = removeFromCache(c, [2]);
 	assert.deepEqual(ids(next), [1]);
 	assert.deepEqual(next.pinned, []);
@@ -76,8 +76,8 @@ test("clearing a chat up to a message keeps what came after it", () => {
 	const c = cache([msg(1), msg(2), msg(3)], {
 		hasMore: true,
 		pinned: [
-			{ id: 1, text: "m1", senderId: 2, createdAt: at(1) },
-			{ id: 3, text: "m3", senderId: 2, createdAt: at(3) },
+			{ id: 1, text: "m1", kind: "text", senderId: 2, createdAt: at(1) },
+			{ id: 3, text: "m3", kind: "text", senderId: 2, createdAt: at(3) },
 		],
 	});
 	const next = clearUpTo(c, 2);

@@ -20,7 +20,8 @@ export function contentSecurityPolicy(): RequestHandler {
 		"connect-src 'self' ws: wss:",
 		"worker-src 'self'",
 		"manifest-src 'self'",
-		"media-src 'self'",
+		// (a voice message plays from a blob: the app fetched itself)
+		"media-src 'self' blob:",
 		"object-src 'none'",
 		"frame-ancestors 'self'",
 		"form-action 'self'",

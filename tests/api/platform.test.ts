@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import sharp from "sharp";
 import { join } from "node:path";
 import { closeDb, db, ROOT, startServer, type TestServer } from "../support/backend.ts";
 import { Api, live, newUser, ok, sleep, uniq } from "../support/client.ts";
@@ -206,11 +207,35 @@ test("profile picture: stored as the server's own JPEG, the previous one deleted
 	await refused(form(["caption", "hi"], ["avatar", png()]), 400, 'Send one picture, as the field "avatar"');
 	await refused(form(["picture", png()]), 400, 'Send one picture, as the field "avatar"');
 	await refused(form(["avatar", png(new Uint8Array(5 * 1024 * 1024 + 1))]), 413, "Image is too large (max 5 MB)");
-	assert.deepEqual((await a.get<"GET /api/users/me">("/api/users/me")).data.profilePics, [url2], "nothing refused changed the picture");
+	// what an attacker would try
+	const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+	await refused(form(["avatar", png(svg, "image/svg+xml")]), 400, "Invalid image file");
+	const htmlAsPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new TextEncoder().encode("<html><script>alert(1)</script></html>")]);
+	await refused(form(["avatar", png(htmlAsPng)]), 400, "Invalid image file");
+	// a real picture decoding to 5000×5000 (a few KB on the way in, 100 MB decoded)
+	const bomb = await sharp({ create: { width: 5000, height: 5000, channels: 3, background: "#fff" } }).png().toBuffer();
+	await refused(form(["avatar", png(new Uint8Array(bomb))]), 400, "Image is too large");
+	// a real picture with a script after its end: kept as a picture, the rest gone
+	const tail = new TextEncoder().encode("<script>alert(1)</script>");
+	const polyglot = new Uint8Array(face.length + tail.length);
+	polyglot.set(face);
+	polyglot.set(tail, face.length);
+	const poly = await upload(form(["avatar", png(polyglot)]));
+	assert.equal(poly.status, 200, JSON.stringify(poly.data));
+	const polyStored = await fetched(poly.data.url);
+	assert.match(polyStored.type, /image\/jpeg/);
+	assert.equal(Buffer.from(polyStored.bytes).includes("<script"), false, "re-encoded: nothing of the script survives");
+	assert.equal((await fetch(srv.base + poly.data.url)).headers.get("x-content-type-options"), "nosniff");
+	// the picture can only be taken away here, never pointed somewhere else
+	for (const profilePics of [["https://evil.example/x.png"], ["javascript:alert(1)"], ["/api/users/me"]]) {
+		assert.equal((await a.patch("/api/users/me", { profilePics })).status, 400, JSON.stringify(profilePics));
+	}
+	const url2b = poly.data.url;
+	assert.deepEqual((await a.get<"GET /api/users/me">("/api/users/me")).data.profilePics, [url2b], "nothing refused changed the picture");
 
 	// removed: the file goes too
 	assert.equal((await a.patch<"PATCH /api/users/me">("/api/users/me", { profilePics: [] })).status, 200);
-	assert.equal((await fetched(url2)).status, 404);
+	assert.equal((await fetched(url2b)).status, 404);
 });
 
 test("emails go out over SMTP: signed in, from SMTP_FROM, the code readable in the text and the HTML", async () => {

@@ -13,6 +13,7 @@ import { contentSecurityPolicy, corsPolicy, csrfProtection, securityHeaders } fr
 import { cleanupSessions } from "./auth/sessions.ts";
 import { initSocket, userSockets, type RivoServer } from "./socket/index.ts";
 import { openDueCapsules } from "./jobs/openCapsules.ts";
+import { cleanupUploads } from "./jobs/cleanupUploads.ts";
 import authRoutes from "./routes/auth.ts";
 import sessionRoutes from "./routes/sessions.ts";
 import userRoutes from "./routes/users.ts";
@@ -20,6 +21,7 @@ import contactRoutes from "./routes/contacts.ts";
 import conversationRoutes from "./routes/conversations.ts";
 import messageRoutes from "./routes/messages.ts";
 import pushRoutes from "./routes/push.ts";
+import attachmentRoutes from "./routes/attachments.ts";
 import { log, requestLogging } from "./utils/logger.ts";
 import { messageOf } from "./utils/errors.ts";
 import { processStats } from "./utils/processStats.ts";
@@ -179,6 +181,7 @@ app.use("/api/contacts", contactRoutes);
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/messages", messageRoutes);
 app.use("/api/push", pushRoutes);
+app.use("/api/attachments", attachmentRoutes);
 app.use("/api", (_req, res) => void res.status(404).json({ error: "Not found" }));
 
 // ─── Pages and files ──────────────────────────────────────────────────────
@@ -268,6 +271,8 @@ async function start() {
 	openDueCapsules();
 	timers.push(setInterval(() => cleanupSessions(), 6 * 60 * 60 * 1000));
 	cleanupSessions();
+	timers.push(setInterval(() => cleanupUploads(), config.media.cleanupEveryMs));
+	cleanupUploads();
 
 	httpServer.listen(config.port, "0.0.0.0", () => log.info(`Rivo server running on port ${config.port}`, { version: VERSION }));
 }

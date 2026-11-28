@@ -17,6 +17,7 @@ import { invalidateAll } from "../services/caches.ts";
 import { broadcastPresence, broadcastUserUpdate } from "../services/presence.ts";
 import { isOnline } from "../realtime/registry.ts";
 import { DELETED as DELETED_MESSAGE } from "../services/messages.ts";
+import { dropFilesOfDeleted, removeAttachments } from "../services/media.ts";
 import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { log } from "../utils/logger.ts";
 import { meOf } from "../utils/wire.ts";
@@ -178,6 +179,7 @@ router.delete("/me", requireAuth, async (req, res) => {
 					name: "Deleted account",
 					username: `deleted_user_${stamp}`,
 					email: `deleted_user_${stamp}@deleted.rivo`,
+					emailKey: `deleted_user_${stamp}@deleted.rivo`,
 					passwordHash: hashed,
 					passwordChangedAt: new Date(),
 					bio: "",
@@ -189,6 +191,9 @@ router.delete("/me", requireAuth, async (req, res) => {
 		]);
 		invalidateAll();
 		await removeAvatarFiles(req.userId);
+		// the files of the wiped chats, and uploads never sent
+		await dropFilesOfDeleted({ conversationId: { in: alone.map((c) => c.id) } });
+		await removeAttachments(await prisma.attachment.findMany({ where: { uploaderId: req.userId, messageId: null }, select: { id: true, storageKey: true, thumbKey: true } }));
 		// the other people see "Deleted account" right away
 		await broadcastUserUpdate(req.userId);
 		clearSessionCookies(res);
@@ -244,8 +249,22 @@ const MAGIC: ((b: Buffer) => boolean)[] = [
 ];
 
 // a small file can still decode to a huge picture: anything over this many
-// pixels is refused before it is decoded (the app itself uploads 400×400)
-const MAX_INPUT_PIXELS = 25_000_000;
+// pixels (4096×4096) is refused before it is decoded (the app itself uploads 400×400)
+const MAX_INPUT_PIXELS = 4096 * 4096;
+
+// Decoding a picture takes memory (up to ~70 MB for the largest allowed): on
+// a small server, many at once could take it all. One is worked on at a time;
+// a few more wait their turn, and beyond that the server says it is busy.
+const MAX_WAITING_AVATARS = 4;
+let avatarQueue: Promise<unknown> = Promise.resolve();
+let avatarsWaiting = 0;
+function oneAvatarAtATime<T>(job: () => Promise<T>): Promise<T> | null {
+	if (avatarsWaiting >= MAX_WAITING_AVATARS) return null;
+	avatarsWaiting++;
+	const run = avatarQueue.then(job, job).finally(() => avatarsWaiting--);
+	avatarQueue = run.catch(() => undefined);
+	return run;
+}
 
 // decoding and re-encoding is real work: it comes out of the action budget
 const avatarBudget: RequestHandler = (req, res, next) => (spendBudget(req.userId, 5) ? next() : void res.status(429).json(RATE_LIMITED));
@@ -253,10 +272,17 @@ const avatarBudget: RequestHandler = (req, res, next) => (spendBudget(req.userId
 router.post("/me/avatar", requireAuth, avatarBudget, receiveAvatar, async (req, res) => {
 	const input = req.file?.buffer;
 	if (!input) return void res.status(400).json({ error: "No file uploaded" });
+	const turn = oneAvatarAtATime(() => storeAvatar(req.userId, input, res));
+	if (!turn) return void res.status(503).json({ error: "Busy: try again in a moment" });
+	await turn;
+});
+
+async function storeAvatar(userId: number, input: Buffer, res: Response): Promise<void> {
 	try {
 		// trust the bytes and the decoder, never the declared type
 		if (!MAGIC.some((ok) => ok(input))) return void res.status(400).json({ error: "Invalid image file" });
-		const meta = await sharp(input, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+		// (the header only: cheap, and says how big it would be decoded)
+		const meta = await sharp(input, { limitInputPixels: false }).metadata();
 		if (!meta.width || !meta.height || meta.width * meta.height > MAX_INPUT_PIXELS) return void res.status(400).json({ error: "Image is too large" });
 		if (!["jpeg", "png", "gif", "webp"].includes(String(meta.format || "").toLowerCase())) return void res.status(400).json({ error: "Invalid image file" });
 	} catch {
@@ -266,21 +292,21 @@ router.post("/me/avatar", requireAuth, avatarBudget, receiveAvatar, async (req, 
 	// re-encoded as JPEG: strips metadata (location!) and bounds the size.
 	// Written under its final name at once (no rename): nobody knows the name
 	// before this answer, so a half-written file is never asked for.
-	const outName = `av-${req.userId}-${crypto.randomBytes(12).toString("hex")}.jpg`;
+	const outName = `av-${userId}-${crypto.randomBytes(12).toString("hex")}.jpg`;
 	const outPath = path.join(AVATAR_DIR, outName);
 	try {
 		await fs.promises.mkdir(AVATAR_DIR, { recursive: true });
 		await sharp(input, { limitInputPixels: MAX_INPUT_PIXELS }).autoOrient().resize({ width: 1024, height: 1024, fit: "inside" }).jpeg({ quality: 80 }).toFile(outPath);
 		const url = `${AVATAR_URL_PREFIX}${outName}`;
-		await prisma.user.update({ where: { id: req.userId }, data: { profilePics: [url] } });
-		await removeAvatarFiles(req.userId, outName);
-		await broadcastUserUpdate(req.userId);
+		await prisma.user.update({ where: { id: userId }, data: { profilePics: [url] } });
+		await removeAvatarFiles(userId, outName);
+		await broadcastUserUpdate(userId);
 		return void reply(res, "POST /api/users/me/avatar", { url });
 	} catch (e) {
 		log.error("avatar processing failed", e);
 		await fs.promises.unlink(outPath).catch(() => {});
 		return void res.status(500).json({ error: "Failed to process image" });
 	}
-});
+}
 
 export default router;

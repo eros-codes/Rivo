@@ -1,6 +1,6 @@
-// Moves messages from one message key to another (key rotation) without
-// decrypting a single message: each message's own key (its DEK) is unwrapped
-// with the old KEK and wrapped again with the new one.
+// Moves messages and attachments from one key to another (key rotation)
+// without decrypting a single message or file: each one's own key (its DEK)
+// is unwrapped with the old KEK and wrapped again with the new one.
 //
 //   npm run rotate-keys -- --from v1 --to v2 --dry-run    what would happen
 //   npm run rotate-keys -- --from v1 --to v2              do it
@@ -115,9 +115,33 @@ async function main(): Promise<number> {
 	let rotated = 0;
 	let failed = 0;
 	let changedMeanwhile = 0;
-	let lastId = 0;
 	let code = 0;
+
+	/** Moves one row's wrapped DEK; `store` writes it only if the row still has the old one (1 if it did). */
+	const rotateRow = async (table: "message" | "attachment", id: number, wrapped: string, store: (rewrapped: string) => Promise<number>): Promise<void> => {
+		try {
+			const dek = unwrapDEK(wrapped, from);
+			const rewrapped = wrapDEK(dek, to);
+			// never store a wrapping that has not been opened again
+			if (!unwrapDEK(rewrapped, to).equals(dek)) throw new Error("the new wrapping gives back a different DEK");
+			if (dryRun) {
+				rotated++;
+				return;
+			}
+			backupLine(`${JSON.stringify(table === "message" ? { id, key_id: from, wrapped_dek: wrapped } : { table, id, key_id: from, wrapped_dek: wrapped })}\n`);
+			if ((await store(rewrapped)) === 1) rotated++;
+			else changedMeanwhile++;
+		} catch (e) {
+			failed++;
+			console.error(`  ${table} ${id}: ${messageOf(e) ?? e}`);
+			// many failures and no success: the old key is wrong, not a few rows
+			if (failed >= 10 && rotated === 0) throw new Error(`stopping: ${failed} failures and no success — is KEK for "${from}" the right key?`, { cause: e });
+		}
+	};
+
 	try {
+		// messages
+		let lastId = 0;
 		while (processed < opts.limit) {
 			const rows = await prisma.message.findMany({
 				where: { key_id: from, id: { gt: lastId } },
@@ -131,34 +155,35 @@ async function main(): Promise<number> {
 				lastId = r.id;
 				// (a deleted message keeps no key; it only still says which one it had)
 				if (!r.wrapped_dek) continue;
-				try {
-					const dek = unwrapDEK(r.wrapped_dek, from);
-					const rewrapped = wrapDEK(dek, to);
-					// never store a wrapping that has not been opened again
-					if (!unwrapDEK(rewrapped, to).equals(dek)) throw new Error("the new wrapping gives back a different DEK");
-					if (dryRun) {
-						rotated++;
-						continue;
-					}
-					backupLine(`${JSON.stringify({ id: r.id, key_id: from, wrapped_dek: r.wrapped_dek })}\n`);
-					// Only if the row is still what was read: an edit in the meantime
-					// gave the message a new DEK, and writing the old one back over it
-					// would make the message unreadable. updatedAt stays: nothing a
-					// person sees changed, so no device has to download it again.
-					const { count } = await prisma.message.updateMany({
-						where: { id: r.id, key_id: from, wrapped_dek: r.wrapped_dek },
-						data: { wrapped_dek: rewrapped, key_id: to, updatedAt: r.updatedAt },
-					});
-					if (count === 1) rotated++;
-					else changedMeanwhile++;
-				} catch (e) {
-					failed++;
-					console.error(`  id ${r.id}: ${messageOf(e) ?? e}`);
-					// many failures and no success: the old key is wrong, not a few rows
-					if (failed >= 10 && rotated === 0) throw new Error(`stopping: ${failed} failures and no success — is KEK for "${from}" the right key?`, { cause: e });
-				}
+				const wrapped = r.wrapped_dek;
+				// Only if the row is still what was read: an edit in the meantime
+				// gave the message a new DEK, and writing the old one back over it
+				// would make the message unreadable. updatedAt stays: nothing a
+				// person sees changed, so no device has to download it again.
+				await rotateRow("message", r.id, wrapped, async (rewrapped) =>
+					(await prisma.message.updateMany({ where: { id: r.id, key_id: from, wrapped_dek: wrapped }, data: { wrapped_dek: rewrapped, key_id: to, updatedAt: r.updatedAt } })).count,
+				);
 			}
 			console.log(`  … ${processed} looked at, ${rotated} ${dryRun ? "would move" : "moved"}, ${failed} failed`);
+		}
+		// attachments: each file has its own DEK too (the file itself is not touched)
+		lastId = 0;
+		while (processed < opts.limit) {
+			const rows = await prisma.attachment.findMany({
+				where: { key_id: from, id: { gt: lastId } },
+				orderBy: { id: "asc" },
+				take: Math.min(opts.batch, opts.limit - processed),
+				select: { id: true, wrapped_dek: true },
+			});
+			if (rows.length === 0) break;
+			for (const r of rows) {
+				processed++;
+				lastId = r.id;
+				await rotateRow("attachment", r.id, r.wrapped_dek, async (rewrapped) =>
+					(await prisma.attachment.updateMany({ where: { id: r.id, key_id: from, wrapped_dek: r.wrapped_dek }, data: { wrapped_dek: rewrapped, key_id: to } })).count,
+				);
+			}
+			console.log(`  … ${processed} looked at (attachments too), ${rotated} ${dryRun ? "would move" : "moved"}, ${failed} failed`);
 		}
 	} catch (e) {
 		console.error(messageOf(e) ?? e);

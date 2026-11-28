@@ -6,6 +6,7 @@ import type { ContactRow, LiveMessage } from "../../../shared/api/types";
 import { Icons } from "../../../shared/ui/icons";
 import { copyText, deleteMessages, forwardSource, react, startEdit, startReply, togglePin } from "../../services/actions";
 import { closeMenu, openDialog, startSelection } from "../../services/navigation";
+import { saveFileWithToast } from "../../services/media";
 import { displayName, isDeletedAccount } from "../../state/contactModel";
 import { ui } from "../../state/stores";
 
@@ -51,7 +52,9 @@ export function MessageMenu({
 	const sealed = message.isTimeCapsule && !message.openedAt;
 	const hiddenContent = !mine && (message.isLocked || message.isOneTime);
 	const cannotSend = row.isBlocked || isDeletedAccount(row);
-	const canEdit = mine && !message.forwardedFrom && !message.isOneTime && !sealed;
+	// (a file's caption may be edited; one sent without a caption has nothing to edit)
+	const canEdit = mine && !message.forwardedFrom && !message.isOneTime && !sealed && (message.kind === "text" || !!message.text);
+	const file = message.kind !== "text" ? message.attachment : null;
 	const canPin = !(message.isLocked && !mine);
 
 	// position everything around the message, then show it
@@ -171,7 +174,21 @@ export function MessageMenu({
 				openDialog("forward");
 			}),
 		});
-		items.push({ key: "copy", label: "Copy", icon: <Icons.Copy />, onClick: run(() => void copyText(message.text ?? "")) });
+		if (message.text) items.push({ key: "copy", label: "Copy", icon: <Icons.Copy />, onClick: run(() => void copyText(message.text ?? "")) });
+		// a one-time file is only opened (and only by tapping it)
+		if (file && !message.isOneTime) {
+			const all = message.attachments.length > 1 ? message.attachments : [file];
+			items.push({
+				key: "save",
+				label: all.length > 1 ? `Save all (${all.length})` : "Save",
+				icon: <Icons.Download />,
+				onClick: run(() => {
+					void (async () => {
+						for (const a of all) await saveFileWithToast(a);
+					})();
+				}),
+			});
+		}
 	}
 	if (canEdit) items.push({ key: "edit", label: "Edit", icon: <Icons.Edit />, onClick: run(() => startEdit(convId, message)) });
 	if (canPin)

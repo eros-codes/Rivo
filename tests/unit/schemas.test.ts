@@ -11,6 +11,8 @@ import { Register, VerifyCode } from "../../shared/schemas/auth.ts";
 import { SearchUsers, UpdateProfile } from "../../shared/schemas/account.ts";
 import { UpdateContact } from "../../shared/schemas/contacts.ts";
 import { ClearChat, messagesPage } from "../../shared/schemas/conversations.ts";
+import { CreateAttachment, PieceQuery } from "../../shared/schemas/media.ts";
+import { baseMime } from "../../shared/media.ts";
 import { BATCH_MAX, MESSAGE_MAX_LENGTH } from "../../shared/limits.ts";
 
 /** The answer to a bad input (null when it is accepted). */
@@ -32,13 +34,21 @@ test("ids: whole numbers 1…2³¹−1, as numbers or digits; nothing else reach
 
 test("a new message: trimmed and checked", () => {
 	const m = accepted(check(SendMessage, { conversationId: "7", text: "  hi  ", clientId: "abcdefgh" }));
-	assert.deepEqual(m, { conversationId: 7, forwardOf: null, text: "hi", isOneTime: false, isTimeCapsule: false, clientId: "abcdefgh", replyToId: null, scheduledFor: null });
+	assert.deepEqual(m, { conversationId: 7, forwardOf: null, attachmentId: null, attachmentIds: [], text: "hi", isOneTime: false, isTimeCapsule: false, clientId: "abcdefgh", replyToId: null, scheduledFor: null });
 	// a quote of "" is no quote; nothing that is not a flag counts as one
 	assert.equal(accepted(check(SendMessage, { conversationId: 7, text: "x", replyToId: "" })).replyToId, null);
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", isOneTime: "yes" }), "Invalid data");
 	assert.equal(refusal(SendMessage, { text: "x" }), "Invalid conversationId");
 	assert.equal(refusal(SendMessage, { conversationId: "7a", text: "x" }), "Invalid conversationId");
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "   " }), "Invalid data");
+	// a file may go without a caption, but not with a forward
+	assert.equal(accepted(check(SendMessage, { conversationId: 7, text: "", attachmentId: "5" })).attachmentId, 5);
+	assert.deepEqual(accepted(check(SendMessage, { conversationId: 7, text: "", attachmentId: "5" })).attachmentIds, [5], "one list either way");
+	assert.deepEqual(accepted(check(SendMessage, { conversationId: 7, text: "", attachmentIds: [3, "4"] })).attachmentIds, [3, 4]);
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "", attachmentIds: Array.from({ length: 11 }, (_, i) => i + 1) }), "Invalid attachmentIds");
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "", attachmentIds: [3, 4], isOneTime: true }), "An album can't be one-time");
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "", attachmentId: 5, forwardOf: 9 }), "Invalid data");
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x".repeat(MESSAGE_MAX_LENGTH + 1), attachmentId: 5 }), "Invalid data");
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x".repeat(MESSAGE_MAX_LENGTH + 1) }), "Invalid data");
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", clientId: "bad id!" }), "Invalid clientId");
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", replyToId: "abc" }), "Invalid replyToId");
@@ -121,7 +131,9 @@ test("contact changes: names are trimmed and cut, an empty one takes it away", (
 
 test("pages and clearing a chat", () => {
 	const page = messagesPage(50, 100);
-	assert.deepEqual(accepted(check(page, { limit: "abc" })), { limit: 50, before: null, beforeId: null });
+	assert.deepEqual(accepted(check(page, { limit: "abc" })), { limit: 50, before: null, beforeId: null, until: null });
+	assert.equal(accepted(check(page, { until: "42" })).until, 42);
+	assert.equal(refusal(page, { until: "x" }), "Invalid until");
 	assert.equal(accepted(check(page, { limit: "500" })).limit, 100);
 	assert.equal(refusal(page, { before: "yesterday" }), "Invalid before date");
 	assert.equal(accepted(check(ClearChat, {})).upToId, null);
@@ -129,4 +141,24 @@ test("pages and clearing a chat", () => {
 	assert.equal(refusal(ClearChat, { upToId: "" }), "Invalid upToId");
 	assert.equal(refusal(MarkSeen, { conversationId: 1, upToId: "" }), "Invalid data");
 	assert.equal(accepted(check(MarkSeen, { conversationId: 1 })).upToId, null);
+});
+
+test("starting an upload: the type for its kind, its size, the details kept per kind", () => {
+	const start = (body: object) => ({ conversationId: 1, kind: "file", mime: "application/pdf", size: 10, ...body });
+	assert.equal(baseMime(" Audio/WebM; codecs=opus "), "audio/webm");
+	assert.equal(baseMime("text/html<script>"), null);
+	const voice = accepted(check(CreateAttachment, start({ kind: "voice", mime: "audio/ogg; codecs=opus", meta: { durationMs: 1200, waveform: [0, 255], title: "x" } })));
+	assert.equal(voice.mime, "audio/ogg");
+	assert.deepEqual(voice.meta, { durationMs: 1200, waveform: [0, 255] }, "a voice has no title");
+	const image = accepted(check(CreateAttachment, start({ kind: "image", mime: "image/jpeg", meta: { width: 5, height: 5, name: " a.jpg " } })));
+	assert.deepEqual(image.meta, { name: "a.jpg" }, "the server measures a picture itself");
+	assert.equal(accepted(check(CreateAttachment, start({ meta: { name: "a\u202Egnp.exe" } }))).meta.name, "agnp.exe", "no direction tricks in names");
+	assert.deepEqual(accepted(check(CreateAttachment, start({}))).meta, {});
+	assert.equal(refusal(CreateAttachment, start({ kind: "image", mime: "image/svg+xml" })), "File type not allowed");
+	assert.equal(refusal(CreateAttachment, start({ kind: "voice", mime: "audio/webm", meta: { durationMs: 601_001 } })), "Voice message is too long");
+	assert.equal(refusal(CreateAttachment, start({ size: 1.5 })), "Invalid size");
+	assert.equal(refusal(CreateAttachment, start({ meta: { waveform: Array(129).fill(1) } })), "Invalid waveform");
+	assert.equal(accepted(check(PieceQuery, { offset: "0" })).offset, 0);
+	assert.equal(refusal(PieceQuery, { offset: "-5" }), "Invalid offset");
+	assert.equal(refusal(PieceQuery, {}), "Invalid offset");
 });

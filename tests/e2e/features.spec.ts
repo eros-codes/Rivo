@@ -48,6 +48,30 @@ test("the pinned list jumps to a pinned message; the scroll-to-bottom button bri
 	await expect(bubble(page, "msg 25")).toBeInViewport();
 });
 
+test("the pinned bar reaches a message far above what is loaded, in one request", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	await chatter(ann!, ben!, ab, 200);
+	const sa = await ann!.socket().ready;
+	// "msg 30" lies in the chat's first block of 50: the jump must bring msg 1 … msg 200
+	const oldest = (await ann!.get<"GET /api/conversations/:id/messages">(`/api/conversations/${ab}/messages?limit=100`)).data.messages[0]!;
+	const older = await ann!.get<"GET /api/conversations/:id/messages">(
+		`/api/conversations/${ab}/messages?limit=100&before=${encodeURIComponent(oldest.createdAt)}&beforeId=${oldest.id}`,
+	);
+	const target = older.data.messages.find((m) => !m.isDeleted && m.text === "msg 30")!;
+	await sa.request("message:pin", { messageId: target.id });
+	sa.close();
+	const { page, errors } = await open(browser, ann!);
+	await openChat(page, "Ben");
+	await page.locator(".pinned-message-container").waitFor();
+	const requests: string[] = [];
+	page.on("request", (r) => r.url().includes("/messages") && requests.push(r.url()));
+	await jumpsTo(page, "msg 30", () => page.click(".pinned-message-container"));
+	expect(requests, "one request reaches back to it").toHaveLength(1);
+	await expect(page.locator(".chat-message-text", { hasText: /^msg 1$/ }), "its block, from the chat's start").toHaveCount(1);
+	expect(errors).toEqual([]);
+});
+
 test("All contacts: every contact, searchable, closed with Escape", async ({ browser }) => {
 	const names = ["Sara", "Reza", "Mina", "Ali", "Neda", "Kian", "Parsa", "Hana", "Omid", "Taraneh", "Babak", "Yasmin"];
 	const [ann, ...others] = await people("Ann", ...names);

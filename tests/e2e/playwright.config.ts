@@ -27,7 +27,15 @@ export default defineConfig({
 	// E2E_ALL_BROWSERS=1 adds Firefox and WebKit (Safari's engine): CI runs
 	// them (npm run test:e2e -- --project=firefox --project=webkit).
 	projects: [
-		{ name: "chromium", use: { ...devices["Desktop Chrome"], ...(process.env.E2E_CHANNEL ? { channel: process.env.E2E_CHANNEL } : {}) } },
+		{
+			name: "chromium",
+			use: {
+				...devices["Desktop Chrome"],
+				...(process.env.E2E_CHANNEL ? { channel: process.env.E2E_CHANNEL } : {}),
+				// a pretend microphone (a beep) for voice messages, without asking
+				launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"] },
+			},
+		},
 		...(process.env.E2E_ALL_BROWSERS === "1"
 			? [
 					{ name: "firefox", use: { ...devices["Desktop Firefox"] } },

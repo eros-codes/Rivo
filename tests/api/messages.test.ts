@@ -3,7 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { closeDb, startServer, type TestServer } from "../support/backend.ts";
-import { Api, befriend, conv, live, newUser, ok, sleep } from "../support/client.ts";
+import { Api, befriend, conv, live, newUser, ok, sleep, uniq } from "../support/client.ts";
 
 let srv: TestServer;
 before(async () => {
@@ -65,6 +65,64 @@ test("send: idempotent by clientId, delivered, unread counted, seen up to an id"
 	const sg = await stranger.socket().ready;
 	const forbidden = await sg.request("message:send", { conversationId: conv(row), text: "hi" });
 	assert.equal(forbidden.error, "Forbidden");
+});
+
+test("a page can reach back to a message: to the start of its block, in one answer", async () => {
+	const a = await newUser(srv.base, "Ula");
+	const b = await newUser(srv.base, "Vic");
+	const row = await befriend(a, b);
+	const sa = await a.socket().ready;
+	const ids: number[] = [];
+	for (let i = 1; i <= 23; i++) ids.push(ok(await sa.request("message:send", { conversationId: conv(row), text: `n${i}`, clientId: `cid-until-${i}`.padEnd(12, "x") })).message.id);
+	const texts = (p: Awaited<ReturnType<typeof page>>) => p.messages.map((m) => live(m).text);
+	const newest = await page(b, conv(row), "?limit=5");
+	assert.deepEqual(texts(newest), ["n19", "n20", "n21", "n22", "n23"]);
+	const cut = newest.messages[0]!;
+	const older = (until: number) => page(b, conv(row), `?limit=5&before=${encodeURIComponent(cut.createdAt)}&beforeId=${cut.id}&until=${until}`);
+	// blocks of 5 from the first message: n7 is in n6–n10, so n6 … n18
+	const to7 = await older(ids[6]!);
+	assert.deepEqual(texts(to7), ["n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13", "n14", "n15", "n16", "n17", "n18"]);
+	assert.equal(to7.hasMore, true);
+	// n3 is in n1–n5: everything, nothing older
+	const to3 = await older(ids[2]!);
+	assert.equal(to3.messages.length, 18);
+	assert.equal(texts(to3)[0], "n1");
+	assert.equal(to3.hasMore, false);
+	// already loaded (newer than the cursor), or not in this chat: an ordinary page
+	assert.deepEqual(texts(await older(ids[20]!)), ["n14", "n15", "n16", "n17", "n18"]);
+	assert.deepEqual(texts(await older(999_999_999)), ["n14", "n15", "n16", "n17", "n18"]);
+	sa.close();
+});
+
+test("a live connection answers only to the login that opened it: its id alone is not enough", async () => {
+	const a = await newUser(srv.base, "Owen");
+	const b = await newUser(srv.base, "Pia");
+	const row = await befriend(a, b);
+	const url = (q: string) => `${srv.base}/socket.io/?EIO=4&transport=polling${q}`;
+	const as = (who: Api | null): Record<string, string> => (who ? { Cookie: who.cookieHeader() } : {});
+	// Owen opens a connection the old way (long polling): its id is in every request
+	const open = await fetch(url(""), { headers: as(a) });
+	const sid = (JSON.parse((await open.text()).slice(1)) as { sid: string }).sid;
+	assert.equal((await fetch(url(`&sid=${sid}`), { method: "POST", headers: { ...as(a), "Content-Type": "text/plain" }, body: "40" })).status, 200);
+	await fetch(url(`&sid=${sid}`), { headers: as(a) });
+	const send = (who: Api | null, text: string) =>
+		fetch(url(`&sid=${sid}`), {
+			method: "POST",
+			headers: { ...as(who), "Content-Type": "text/plain" },
+			body: `42${JSON.stringify(["message:send", { conversationId: conv(row), text, clientId: uniq("hj").padEnd(12, "x") }])}`,
+		});
+	// someone who learned the id: with no cookie, with another person's, from another site
+	assert.equal((await send(null, "hijack 1")).status, 400);
+	assert.equal((await send(b, "hijack 2")).status, 400);
+	assert.equal(
+		(await fetch(url(`&sid=${sid}`), { method: "POST", headers: { ...as(a), Origin: "https://evil.example", "Content-Type": "text/plain" }, body: "2" })).status,
+		400,
+	);
+	// the owner still can
+	assert.equal((await send(a, "mine")).status, 200);
+	await sleep(300);
+	const texts = (await b.get<"GET /api/conversations/:id/messages">(`/api/conversations/${conv(row)}/messages`)).data.messages.map((m) => live(m).text);
+	assert.deepEqual(texts, ["mine"]);
 });
 
 test("pages and changes since a cursor (edits, deletes, reactions, pins, seen)", async () => {

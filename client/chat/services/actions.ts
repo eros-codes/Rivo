@@ -173,7 +173,7 @@ export function forwardSource(convId: number, m: LiveMessage): ForwardSource {
 	if (m.forwardedFrom) author = m.forwardedFrom;
 	else if (m.senderId === me?.id || row?.isSaved) author = me?.name ?? "";
 	else author = realName(row);
-	return { sourceId: m.id, text: m.text ?? "", forwardedFrom: author || "Unknown" };
+	return { sourceId: m.id, text: m.text ?? "", forwardedFrom: author || "Unknown", kind: m.kind };
 }
 
 /** Puts a reply into the chat's message box. */

@@ -51,6 +51,7 @@ async function main(): Promise<number> {
 			name: "Rotation test",
 			username: USERNAME,
 			email: `${USERNAME}@rivo.invalid`,
+			emailKey: `${USERNAME}@rivo.invalid`,
 			// nobody knows it, and a deleted account cannot sign in anyway
 			passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString("hex"), 4),
 			isDeleted: true,

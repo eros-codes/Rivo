@@ -2,6 +2,9 @@
 // search results while searching.
 import { useEffect, useState } from "react";
 import { useChatLists, useUi } from "../selectors";
+import { useStore } from "../../../shared/lib/store";
+import { music } from "../../services/music";
+import { MusicBar } from "../chat/MusicBar";
 import { ActiveChats } from "./ActiveChats";
 import { AllContacts } from "./AllContacts";
 import { ContactsSection } from "./ContactsSection";
@@ -14,6 +17,8 @@ export function PeoplePart({ phone }: { phone: boolean }) {
 	const allOpen = useUi((s) => s.allContactsOpen);
 	const query = useUi((s) => s.search.query);
 	const searching = query.trim().length >= 2;
+	// the song playing: under this header while no chat (with its own header) is open
+	const hasMusic = useStore(music, (s) => s.track !== null);
 
 	// phone: the header steps away once the chat has slid over it
 	const [headerHidden, setHeaderHidden] = useState(false);
@@ -33,7 +38,12 @@ export function PeoplePart({ phone }: { phone: boolean }) {
 
 	return (
 		<div className="people-part" id="people-part">
-			<Header hidden={headerHidden} />
+			<Header hidden={headerHidden} withMusic={hasMusic && !chatOpen} />
+			{hasMusic && !chatOpen && (
+				<div className="lists-music">
+					<MusicBar attachedBelow={false} />
+				</div>
+			)}
 			<div className={classes.join(" ")} id="main-content" style={searching ? { display: "none" } : undefined}>
 				<ContactsSection rows={lists.contacts} />
 				<AllContacts rows={lists.contacts} phone={phone} chatOpen={chatOpen} />

@@ -289,6 +289,11 @@ export async function upload(
 	const { signal, onProgress, handle } = opts;
 	const size = f.blob.size;
 	let failures = 0;
+	// answers from the server that are not "go on" (busy, out of step, an error on its side), in a row:
+	// a lost connection is waited out however long it lasts, but a server that keeps failing the same
+	// upload is not asked forever
+	let serverFailures = 0;
+	const MAX_SERVER_FAILURES = 8;
 	const wait = async () => {
 		failures++;
 		await sleep(Math.min(15_000, 1000 * 2 ** Math.min(failures, 4)), signal);
@@ -318,6 +323,7 @@ export async function upload(
 				const answer = await attachmentsApi.piece(handle.id, offset, piece, signal);
 				state = answer;
 				failures = 0;
+				serverFailures = 0;
 			}
 			onProgress(1);
 			return handle.id;
@@ -325,8 +331,9 @@ export async function upload(
 			if ((e as Error)?.name === "AbortError") throw e;
 			if (!(e instanceof ApiError)) throw new UploadRefused("Upload failed");
 			// lost, busy, or out of step: ask where it is and go on from there
+			if (e.status === 507) throw new UploadRefused(e.message);
 			if (e.isNetwork || e.status >= 500 || e.status === 409 || e.status === 429) {
-				if (e.status === 507) throw new UploadRefused(e.message);
+				if (!e.isNetwork && ++serverFailures > MAX_SERVER_FAILURES) throw new UploadRefused("Upload failed");
 				await wait();
 				continue;
 			}
@@ -364,6 +371,10 @@ function remember(id: number, url: string): void {
 export async function loadPoster(a: WireAttachment, signal?: AbortSignal): Promise<string> {
 	const hit = pictures.get(-a.id);
 	if (hit) return hit;
+	return once_(-a.id, () => fetchPoster(a, signal));
+}
+
+async function fetchPoster(a: WireAttachment, signal?: AbortSignal): Promise<string> {
 	let res: Response;
 	try {
 		res = await fetch(`/api/attachments/${a.id}/poster`, { credentials: "same-origin", signal });
@@ -421,12 +432,25 @@ async function fetchBytes(id: number, signal?: AbortSignal): Promise<ArrayBuffer
  * caller's to revoke, and nothing of it stays on this device.
  */
 export async function loadPicture(a: WireAttachment, { keep = true, signal }: { keep?: boolean; signal?: AbortSignal } = {}): Promise<string> {
-	const hit = keep ? pictures.get(a.id) : undefined;
+	if (!keep) return URL.createObjectURL(new Blob([await fetchBytes(a.id, signal)], { type: "image/jpeg" }));
+	const hit = pictures.get(a.id);
 	if (hit) return hit;
-	const bytes = await fetchBytes(a.id, signal);
-	const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
-	if (keep) remember(a.id, url);
-	return url;
+	// (the same picture shown twice at once is fetched once)
+	return once_(a.id, async () => {
+		const url = URL.createObjectURL(new Blob([await fetchBytes(a.id, signal)], { type: "image/jpeg" }));
+		remember(a.id, url);
+		return url;
+	});
+}
+
+/** Fetches in flight, by key: a second ask waits for the first. */
+const inFlight = new Map<number, Promise<string>>();
+function once_(key: number, run: () => Promise<string>): Promise<string> {
+	const running = inFlight.get(key);
+	if (running) return running;
+	const p = run().finally(() => inFlight.delete(key));
+	inFlight.set(key, p);
+	return p;
 }
 
 /** blob: URLs of voice messages already here, by attachment id. */
@@ -469,16 +493,25 @@ function saveName(name: string | undefined, fallback: string): string {
 
 /** Saves a message's file to the device (a download: never opened in the page). */
 export async function saveFile(a: WireAttachment, signal?: AbortSignal): Promise<void> {
-	// (always as plain bytes: the browser saves it, it never shows or runs it)
-	const url = URL.createObjectURL(new Blob([await fetchBytes(a.id, signal)], { type: "application/octet-stream" }));
+	// asked first (HEAD reads nothing): a file gone or refused is said, not saved as an error page
+	let res: Response;
+	try {
+		res = await fetch(`/api/attachments/${a.id}`, { method: "HEAD", credentials: "same-origin", signal, cache: "no-store" });
+	} catch (e) {
+		if ((e as Error)?.name === "AbortError") throw e;
+		throw new ApiError(0, "No connection");
+	}
+	if (res.status === 410) throw new FileGone();
+	if (!res.ok) throw new ApiError(res.status, res.status === 403 ? "Not opened yet" : res.statusText || "Request failed");
+	// then the browser saves it straight from the server, as a download (never shown, never run;
+	// a 100 MB video is not held in memory on the way)
 	const link = document.createElement("a");
-	link.href = url;
+	link.href = `/api/attachments/${a.id}`;
 	link.download = saveName(a.meta.name, a.kind === "image" ? `photo-${a.id}.jpg` : `file-${a.id}`);
 	link.rel = "noopener";
 	document.body.appendChild(link);
 	link.click();
 	link.remove();
-	window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 /** Saves a message's file, and says so when it cannot. */

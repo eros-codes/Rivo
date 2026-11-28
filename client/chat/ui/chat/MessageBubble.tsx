@@ -9,7 +9,7 @@ import { clock, dateAtTime } from "../../../shared/lib/time";
 import { Icons } from "../../../shared/ui/icons";
 import { isRevealed, markRevealed } from "../../services/capsules";
 import type { BubbleData } from "./bubbleData";
-import { MessageMedia } from "./MessageMedia";
+import { MessageMedia, playSongOf } from "./MessageMedia";
 
 const LONG_PRESS_MS = 500;
 const SWIPE_REPLY_PX = 100;
@@ -265,6 +265,8 @@ export const MessageBubble = memo(function MessageBubble({
 	const onClick = () => {
 		if (suppressClick.consume()) return;
 		if (selecting && interactive) handlers.onToggle(data);
+		// (a song plays, or pauses, with a tap anywhere on its message)
+		else if (interactive && !passive && !lockedView && data.kind === "audio") playSongOf(data, meId);
 	};
 
 	const onContextMenu = (e: MouseEvent<HTMLDivElement>) => {

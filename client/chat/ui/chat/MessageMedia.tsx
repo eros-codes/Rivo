@@ -2,7 +2,7 @@
 // being sent (this device's own copy, with its progress) and once it is
 // there. A one-time picture is only its blurred cover until it is tapped;
 // opening it is the one time.
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { WireAttachment } from "../../../shared/api/types";
 import { errorText } from "../../../shared/api/http";
 import { Icons } from "../../../shared/ui/icons";
@@ -12,11 +12,40 @@ import { localPicture } from "../../services/outbox";
 import { openGallery, openViewer } from "./MediaViewer";
 import type { BubbleData } from "./bubbleData";
 import { clockDuration, VoicePlayer } from "./VoicePlayer";
+import { prefersReducedMotion } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
-import { music, playSong, songNames } from "../../services/music";
+import { music, playSong, seek, songNames } from "../../services/music";
 import { chats } from "../../state/stores";
-import { Equalizer } from "./MusicBar";
 import { useMeId } from "../selectors";
+
+/**
+ * Whether the element is on screen or close to it (once true, it stays):
+ * a chat with a hundred photos downloads the ones being looked at, not all.
+ */
+function useNear<T extends Element>(): [RefObject<T | null>, boolean] {
+	const ref = useRef<T>(null);
+	const [near, setNear] = useState(false);
+	useEffect(() => {
+		const el = ref.current;
+		if (!el || near) return undefined;
+		if (typeof IntersectionObserver === "undefined") {
+			setNear(true);
+			return undefined;
+		}
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((e) => e.isIntersecting)) {
+					setNear(true);
+					io.disconnect();
+				}
+			},
+			{ rootMargin: "600px 0px" },
+		);
+		io.observe(el);
+		return () => io.disconnect();
+	}, [near]);
+	return [ref, near];
+}
 
 /** A picture's box: its own shape, within limits (a panorama stays readable). */
 function frameStyle(width?: number, height?: number): CSSProperties {
@@ -149,6 +178,7 @@ function Picture({ a, data, passive }: { a: WireAttachment; data: BubbleData; pa
 	const auto = !passive && !data.isTimeCapsule;
 	const [url, setUrl] = useState<string | null>(() => cachedPicture(a.id));
 	const [state, setState] = useState<"idle" | "loading" | "gone" | "error">("idle");
+	const [box, near] = useNear<HTMLDivElement>();
 	const load = () => {
 		if (state === "loading") return;
 		setState("loading");
@@ -160,14 +190,15 @@ function Picture({ a, data, passive }: { a: WireAttachment; data: BubbleData; pa
 			.catch((e) => setState(e instanceof FileGone ? "gone" : "error"));
 	};
 	useEffect(() => {
-		if (auto && !url) load();
-		// (once per picture)
+		if (auto && near && !url) load();
+		// (once per picture, when it comes near the screen)
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [a.id]);
+	}, [a.id, near]);
 	const preview = safePreview(a.preview);
 	if (state === "gone") return <p className="media-gone">Photo no longer available</p>;
 	return (
 		<div
+			ref={box}
 			className={`msg-photo${url ? "" : " waiting"}`}
 			style={frameStyle(a.meta.width, a.meta.height)}
 			role={passive ? undefined : "button"}
@@ -196,13 +227,30 @@ function Picture({ a, data, passive }: { a: WireAttachment; data: BubbleData; pa
 	);
 }
 
-/** A song: its cover, title and artist; a tap plays it in the app's player (or pauses it). */
+/** Plays (or pauses) the song a message holds: a tap anywhere on that message. */
+export function playSongOf(data: BubbleData, meId: number | null): void {
+	if (data.id === null || data.kind !== "audio") return;
+	const m = chats.get()[data.conversationId]?.messages.find((x) => x.id === data.id);
+	if (m?.attachment) void playSong(m, meId);
+}
+
+/**
+ * A song: the whole message in its own cover, blurred far out and darkened;
+ * on it the cover itself with a play button, the title, the artist under it.
+ * Tapped (anywhere on the message), the button blurs and fades away, the
+ * artist moves up beside the title and a progress line comes in under them.
+ */
 function Song({ a, data, passive, uploading = null, localCover = null }: { a: WireAttachment | null; data: BubbleData; passive: boolean; uploading?: number | null; localCover?: string | null }) {
 	const meId = useMeId();
 	const current = useStore(music, (s) => (a && s.track?.attachment.id === a.id ? (s.playing ? "playing" : "paused") : null));
-	const [cover, setCover] = useState<string | null>(localCover);
+	const done = useStore(music, (s) => (a && s.track?.attachment.id === a.id ? Math.min(1, s.position / (s.duration || a.meta.durationMs || 1)) : 0));
+	const [cover, setCover] = useState<string | null>(() => localCover ?? (a ? cachedPicture(-a.id) : null));
+	const [card, near] = useNear<HTMLDivElement>();
+	const artist = useRef<HTMLSpanElement>(null);
+	/** where the artist was (against the card) the render before: it slides from there */
+	const artistWas = useRef<{ x: number; y: number } | null>(null);
 	useEffect(() => {
-		if (!a?.hasPoster || passive || data.isTimeCapsule || cover) return undefined;
+		if (!a?.hasPoster || passive || data.isTimeCapsule || cover || !near) return undefined;
 		let live = true;
 		loadPoster(a)
 			.then((u) => live && setCover(u))
@@ -211,41 +259,72 @@ function Song({ a, data, passive, uploading = null, localCover = null }: { a: Wi
 			live = false;
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [a?.id]);
+	}, [a?.id, near]);
+	const active = current !== null;
+	// (the artist's move between its own line and the title's)
+	useLayoutEffect(() => {
+		const el = artist.current;
+		const box = card.current;
+		if (!el || !box) return;
+		const r = el.getBoundingClientRect();
+		const c = box.getBoundingClientRect();
+		const now = { x: r.left - c.left, y: r.top - c.top };
+		const was = artistWas.current;
+		artistWas.current = now;
+		if (!was || (was.x === now.x && was.y === now.y) || prefersReducedMotion()) return;
+		el.animate([{ transform: `translate(${was.x - now.x}px, ${was.y - now.y}px)` }, { transform: "none" }], { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+	}, [active, card]);
 	const names = a ? songNames(a) : { title: data.uploads?.[0]?.name ?? "Song", artist: "" };
 	const duration = a?.meta.durationMs ?? data.uploads?.[0]?.durationMs;
-	const play = () => {
-		if (passive || !a || data.id === null) return;
-		const m = chats.get()[data.conversationId]?.messages.find((x) => x.id === data.id);
-		if (m) void playSong(m, meId);
-	};
+	const usable = !passive && uploading === null && !!a && data.id !== null;
 	return (
-		<div className={`song-card${current ? " current" : ""}`}>
-			<span className="song-cover">
-				{cover ? <img src={cover} alt="" draggable={false} /> : <Icons.Music />}
+		<div ref={card} className={`song-card${active ? " active" : ""}${current === "playing" ? " playing" : ""}`}>
+			<span className="song-bg" aria-hidden="true">
+				{cover && <img src={cover} alt="" draggable={false} />}
 			</span>
+			<button
+				type="button"
+				className="song-cover"
+				aria-label={uploading !== null ? "Uploading" : current === "playing" ? "Pause" : "Play song"}
+				disabled={!usable}
+				onClick={(e) => {
+					e.stopPropagation();
+					if (usable) playSongOf(data, meId);
+				}}
+			>
+				{cover ? <img src={cover} alt="" draggable={false} /> : <Icons.Music />}
+				{uploading !== null ? (
+					<Progress fraction={uploading} />
+				) : (
+					<span className="song-cover-icon" aria-hidden="true">
+						{current === "playing" ? <Icons.Pause /> : <Icons.Play />}
+					</span>
+				)}
+			</button>
 			<span className="song-names">
 				<span className="song-title" dir="auto">
 					{names.title}
 				</span>
-				<span className="song-artist" dir="auto">
+				<span ref={artist} className="song-artist" dir="auto">
 					{names.artist}
-					{duration ? ` · ${clockDuration(duration)}` : ""}
+					{!active && duration ? <span className="song-length"> · {clockDuration(duration)}</span> : null}
+				</span>
+				<span
+					className="song-progress"
+					aria-hidden={!active}
+					onClick={(e) => {
+						// (a tap on the line seeks; elsewhere on the message it plays / pauses)
+						if (!active) return;
+						e.stopPropagation();
+						const r = e.currentTarget.getBoundingClientRect();
+						const total = music.get().duration || a?.meta.durationMs || 0;
+						const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+						if (total) seek(f * total);
+					}}
+				>
+					<span className="song-progress-done" style={{ transform: `scaleX(${done.toFixed(4)})` }} />
 				</span>
 			</span>
-			{current === "playing" && <Equalizer className="song-eq" />}
-			<button
-				type="button"
-				className="song-play"
-				aria-label={uploading !== null ? "Uploading" : current === "playing" ? "Pause" : "Play song"}
-				disabled={passive || uploading !== null || !a}
-				onClick={(e) => {
-					e.stopPropagation();
-					play();
-				}}
-			>
-				{uploading !== null ? <Progress fraction={uploading} /> : current === "playing" ? <Icons.Pause /> : <Icons.Play />}
-			</button>
 		</div>
 	);
 }
@@ -254,9 +333,10 @@ function Song({ a, data, passive, uploading = null, localCover = null }: { a: Wi
 function Video({ a, data, passive }: { a: WireAttachment; data: BubbleData; passive: boolean }) {
 	// (a capsule's poster is not fetched by itself either: opening one is not downloading it)
 	const auto = !passive && a.hasPoster && !data.isTimeCapsule;
-	const [poster, setPoster] = useState<string | null>(null);
+	const [poster, setPoster] = useState<string | null>(() => cachedPicture(-a.id));
+	const [box, near] = useNear<HTMLDivElement>();
 	useEffect(() => {
-		if (!auto) return undefined;
+		if (!auto || !near || poster) return undefined;
 		let live = true;
 		loadPoster(a)
 			.then((u) => live && setPoster(u))
@@ -265,11 +345,12 @@ function Video({ a, data, passive }: { a: WireAttachment; data: BubbleData; pass
 			live = false;
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [a.id]);
+	}, [a.id, near]);
 	const preview = safePreview(a.preview);
 	const play = () => openViewer({ url: videoAddress(a), video: true, attachment: a, oneTime: false });
 	return (
 		<div
+			ref={box}
 			className="msg-photo msg-video"
 			style={frameStyle(a.meta.width, a.meta.height)}
 			role={passive ? undefined : "button"}
@@ -310,9 +391,10 @@ const ratioOf = (w?: number, h?: number) => (w && h ? Math.min(1.8, Math.max(0.6
 /** One photo or video of an album. */
 function AlbumCell({ a, data, onOpen }: { a: WireAttachment; data: BubbleData; onOpen: () => void }) {
 	const auto = !data.isTimeCapsule;
-	const [url, setUrl] = useState<string | null>(() => (a.kind === "image" ? cachedPicture(a.id) : null));
+	const [url, setUrl] = useState<string | null>(() => (a.kind === "image" ? cachedPicture(a.id) : cachedPicture(-a.id)));
+	const [cell, near] = useNear<HTMLButtonElement>();
 	useEffect(() => {
-		if (!auto || url) return undefined;
+		if (!auto || !near || url) return undefined;
 		let live = true;
 		const load = a.kind === "image" ? loadPicture(a) : a.hasPoster ? loadPoster(a) : null;
 		load?.then((u) => live && setUrl(u)).catch(() => undefined);
@@ -320,10 +402,11 @@ function AlbumCell({ a, data, onOpen }: { a: WireAttachment; data: BubbleData; o
 			live = false;
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [a.id]);
+	}, [a.id, near]);
 	const preview = safePreview(a.preview);
 	return (
 		<button
+			ref={cell}
 			type="button"
 			className="album-cell"
 			style={{ flexGrow: ratioOf(a.meta.width, a.meta.height) }}

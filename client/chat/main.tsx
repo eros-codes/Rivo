@@ -74,6 +74,16 @@ function listenToServiceWorker(): void {
  * on-screen keyboard even where the browser does not resize the page for it
  * (Safari). Zooming in does not count.
  */
+/**
+ * A file dropped anywhere but the open chat's drop zone does nothing (a
+ * browser would otherwise leave the app to show it).
+ */
+function ignoreStrayDrops(): void {
+	const files = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+	window.addEventListener("dragover", (e) => files(e) && e.preventDefault());
+	window.addEventListener("drop", (e) => files(e) && e.preventDefault());
+}
+
 function trackViewport(): void {
 	const vv = window.visualViewport;
 	if (!vv) return;
@@ -200,6 +210,7 @@ async function start(): Promise<void> {
 	restoreOutbox(userId);
 	persistOutbox(userId);
 	installEventHandlers();
+	ignoreStrayDrops();
 	installExitFlush();
 	listenToServiceWorker();
 	const link = takeLinkFromUrl();

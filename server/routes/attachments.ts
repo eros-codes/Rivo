@@ -357,10 +357,19 @@ router.get("/:id", requireAuth, async (req, res) => {
 			res.setHeader("Content-Range", `bytes */${row.size}`);
 			return void res.status(416).json({ error: "Range not satisfiable" });
 		}
-		// a one-time file is used up by being opened: from now on it goes when its recipient leaves the chat
 		const oneTime = !!m?.isOneTime;
-		if (m && oneTime && m.senderId !== req.userId) await setPlayed(m);
 		const [start, end] = range ?? [0, row.size - 1];
+		// HEAD: what it is and how big, without reading (or decrypting) a byte, and without using up a one-time file
+		if (req.method === "HEAD") {
+			res.status(range ? 206 : 200);
+			res.setHeader("Content-Type", row.kind === "file" ? "application/octet-stream" : row.mime);
+			res.setHeader("Content-Length", String(end - start + 1));
+			res.setHeader("Accept-Ranges", "bytes");
+			res.setHeader("Cache-Control", "private, no-store");
+			return void res.end();
+		}
+		// a one-time file is used up by being opened: from now on it goes when its recipient leaves the chat
+		if (m && oneTime && m.senderId !== req.userId) await setPlayed(m);
 		const parts = readRange(row, start, end);
 		let first: IteratorResult<Buffer>;
 		try {

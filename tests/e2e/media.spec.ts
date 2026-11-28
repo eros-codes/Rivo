@@ -176,7 +176,7 @@ test("a video: its poster and length taken on the device, shown with them on the
 	expect([...A.errors, ...B.errors]).toEqual([]);
 });
 
-test("a song: its title, artist and cover read on the device; the player under the header, with the equalizer, pulled down to its glowing cover; it plays on in other chats", async ({ browser }) => {
+test("a song: its title, artist and cover read on the device; the player under the header, with the equalizer, pulled down to its cover over its own smoked background, which lights up on the beat; it plays on in other chats", async ({ browser }) => {
 	const song = readFileSync(new URL("./fixtures/song.mp3", import.meta.url));
 	const [ann, ben, cara] = await people("Ann", "Ben", "Cara");
 	await connect(ann!, ben!);
@@ -198,17 +198,29 @@ test("a song: its title, artist and cover read on the device; the player under t
 	await expect(card.locator(".song-cover img")).toBeVisible();
 	await expect(B.page.getByText("🎵 Audio").first()).toBeVisible();
 
-	// played: the bar under the header, joined to it
-	await card.locator("button.song-play").click();
+	// played with a tap anywhere on the message (here its title): the bar under the header, joined to it
+	await card.locator(".song-title").click();
 	const bar = B.page.locator(".chat-section .music-bar");
 	await expect(bar.locator(".music-title")).toHaveText("Night Drive");
 	await expect(B.page.locator(".chat-header.chat-header-radius-top")).toHaveCount(1);
-	await expect(card.locator(".song-eq")).toBeVisible();
-	await expect.poll(async () => (await B.page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".music-row .equalizer span")].some((s) => s.style.transform !== "" && s.style.transform !== "scaleY(0.180)")))).toBe(true);
-	// pulled down: the cover, glowing in its own color
+	// the card: its button gone, the artist beside the title, a progress line under them
+	await expect(card).toHaveClass(/\bplaying\b/);
+	await expect.poll(() => card.locator(".song-cover-icon").evaluate((e) => getComputedStyle(e).opacity)).toBe("0");
+	await expect(card.locator(".song-progress")).toBeVisible();
+	const [title, artist] = await Promise.all([card.locator(".song-title").boundingBox(), card.locator(".song-artist").boundingBox()]);
+	expect(Math.abs(title!.y + title!.height - (artist!.y + artist!.height)), "the artist on the title's line").toBeLessThan(6);
+	// a tap on the cover pauses it, another plays on
+	await card.locator("button.song-cover").click();
+	await expect(card).not.toHaveClass(/\bplaying\b/);
+	await expect(card.locator(".song-cover-icon")).toHaveCSS("opacity", "1");
+	await card.locator("button.song-cover").click();
+	await expect(card).toHaveClass(/\bplaying\b/);
+	await expect.poll(async () => (await B.page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".music-row .equalizer span")].some((s) => s.style.transform !== "" && s.style.transform !== "scaleY(0.150)")))).toBe(true);
+	// pulled down: the cover on its own cover, blurred and dark, which lights up on the beat
 	await bar.locator("button.music-open").click();
 	await expect(bar.locator(".music-cover-big")).toBeVisible();
-	await expect.poll(() => bar.locator(".music-cover-glow").evaluate((e) => getComputedStyle(e).backgroundColor)).toMatch(/^rgb\(/);
+	await expect(bar.locator(".music-smoke img")).toHaveCount(2);
+	await expect.poll(() => bar.locator(".music-smoke-lit").evaluate((e) => Number((e as HTMLElement).style.opacity || 0)), { timeout: 8000 }).toBeGreaterThan(0.05);
 	// its sender sees it was listened to
 	await expect.poll(async () => (await ann!.db<{ playedAt: string | null }[]>("message", "findMany", { where: { kind: "audio", senderId: ann!.me.id } }))[0]?.playedAt ?? null).not.toBeNull();
 

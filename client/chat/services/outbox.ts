@@ -49,6 +49,8 @@ interface Upload {
 }
 /** clientId → its files' uploads (several for an album), in order */
 const uploads = new Map<string, Upload[]>();
+/** Messages whose files were uploaded a second time (it is done once). */
+const reuploaded = new Set<string>();
 /** At most this many uploads at once (the rest wait their turn). */
 const PARALLEL_UPLOADS = 2;
 
@@ -175,6 +177,19 @@ async function sendOne(p: Pending): Promise<"ok" | "stop" | "slow"> {
 		if (ack.error === "Rate limit exceeded") {
 			setPending(p.clientId, { status: "queued" });
 			return "slow";
+		}
+		// its uploads are gone from the server (unsent for too long: offline for hours, say)
+		// while this device still has the files: they go up again, once
+		if (ack.error === "Invalid attachment" && p.files && uploads.has(p.clientId) && !reuploaded.has(p.clientId)) {
+			reuploaded.add(p.clientId);
+			for (const u of uploads.get(p.clientId)!) u.handle = { id: null };
+			outbox.set((s) => {
+				const cur = s[p.clientId];
+				if (!cur?.files) return s;
+				return { ...s, [p.clientId]: { ...cur, status: "queued", files: cur.files.map((f) => ({ ...f, uploadId: null, ready: false, progress: 0 })) } };
+			});
+			runUploads();
+			return "ok";
 		}
 		setPending(p.clientId, { status: "failed", error: TRANSIENT.has(ack.error) ? null : ack.error });
 		return "ok";

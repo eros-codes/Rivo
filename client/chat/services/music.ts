@@ -1,7 +1,7 @@
 // The music player: one song at a time for the whole app, playing on while
 // chats change (its bar sits under whichever header is on screen). The sound
 // goes through an analyser, which drives the six-bar equalizer and the
-// cover's glow (stronger on a stronger beat).
+// cover's light (brighter on a stronger beat).
 import type { LiveMessage, WireAttachment } from "../../shared/api/types";
 import { createStore } from "../../shared/lib/store";
 import { chats } from "../state/stores";
@@ -25,15 +25,14 @@ export interface MusicState {
 	position: number;
 	duration: number;
 	expanded: boolean;
-	/** the cover (a blob: URL) and the color of its edges, once known */
+	/** the cover (a blob: URL), once known */
 	cover: string | null;
-	edge: string | null;
 }
 
-export const music = createStore<MusicState>({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, edge: null });
+export const music = createStore<MusicState>({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null });
 
 const BANDS = 6;
-/** What the equalizer and the glow read every frame (not in the store: 60 times a second). */
+/** What the equalizer and the cover's light read every frame (not in the store: 60 times a second). */
 export const levels = { bands: new Array<number>(BANDS).fill(0), glow: 0 };
 const frameListeners = new Set<() => void>();
 export function onFrame(fn: () => void): () => void {
@@ -44,7 +43,27 @@ export function onFrame(fn: () => void): () => void {
 let audio: HTMLAudioElement | null = null;
 let ctx: AudioContext | null = null;
 let analyser: AnalyserNode | null = null;
-let freq: Uint8Array<ArrayBuffer> | null = null;
+let beatAnalyser: AnalyserNode | null = null;
+/** the kick drum's range only (a low-pass at 150 Hz), as samples */
+let kick: Float32Array<ArrayBuffer> | null = null;
+/** the spectrum, in dB per bin */
+let freq: Float32Array<ArrayBuffer> | null = null;
+/** each bar's range of frequencies, in bins (set once the sample rate is known) */
+let bandBins: [number, number][] = [];
+
+/**
+ * The six bars, in Hz: the kick, the bass, the low mids, the voice, its
+ * presence, the air (cymbals). Each is a part of the song you can point at,
+ * not an even slice of the spectrum (an even slice is mostly bass).
+ */
+const BAND_HZ: [number, number][] = [
+	[40, 100],
+	[100, 250],
+	[250, 700],
+	[700, 1800],
+	[1800, 5000],
+	[5000, 12000],
+];
 let raf: number | null = null;
 /** who is listening (a song of theirs is not "listened" by them) */
 let me: number | null = null;
@@ -77,7 +96,16 @@ function element(): HTMLAudioElement {
 }
 
 /** The analyser, set up on the first play (a browser allows sound only after a tap). */
+/**
+ * iPhones and iPads stop a song routed through Web Audio as soon as the
+ * screen locks or the app goes to the background. There the song plays on
+ * its own, and the bars and the cover's light move with a gentle beat of their own
+ * instead of the song's.
+ */
+const NO_ANALYSER = typeof navigator !== "undefined" && (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
 function connect(a: HTMLAudioElement): void {
+	if (NO_ANALYSER) return;
 	if (ctx) {
 		void ctx.resume().catch(() => undefined);
 		return;
@@ -87,95 +115,153 @@ function connect(a: HTMLAudioElement): void {
 	try {
 		ctx = new AudioCtx();
 		const source = ctx.createMediaElementSource(a);
+		// the bars: a little smoothing (their own easing does the rest)
 		analyser = ctx.createAnalyser();
-		analyser.fftSize = 1024;
-		analyser.smoothingTimeConstant = 0.8;
+		analyser.fftSize = 2048;
+		analyser.smoothingTimeConstant = 0.5;
 		source.connect(analyser);
 		analyser.connect(ctx.destination);
-		freq = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+		freq = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4));
+		const hzPerBin = ctx.sampleRate / analyser.fftSize;
+		bandBins = BAND_HZ.map(([lo, hi]) => {
+			const from = Math.max(1, Math.round(lo / hzPerBin));
+			return [from, Math.max(from + 1, Math.round(hi / hzPerBin))];
+		});
+		// the beat: only what a kick drum sounds in, read as loudness over time
+		const lowpass = ctx.createBiquadFilter();
+		lowpass.type = "lowpass";
+		lowpass.frequency.value = 150;
+		lowpass.Q.value = 0.7;
+		beatAnalyser = ctx.createAnalyser();
+		// (a short window, ~11 ms: the hit is seen as it starts)
+		beatAnalyser.fftSize = 512;
+		source.connect(lowpass);
+		lowpass.connect(beatAnalyser);
+		kick = new Float32Array(new ArrayBuffer(beatAnalyser.fftSize * 4));
 	} catch {
 		ctx = null;
 		analyser = null;
 	}
 }
 
-// the beat: the low end's energy against its own recent average
-let bassAverage = 0;
+// The beat: the kick drum's loudness (the song through a low-pass) against
+// its own last second. A beat starts the moment it rises past 1.35 times that
+// second's average (not at its top: that would come a few frames late), not
+// sooner than 0.28 s after the last one (no faster than ~210 beats a minute).
+// While it keeps rising its strength grows with it. A song that keeps its bass
+// loud all along raises its own average, so only the hits count.
+const energies: number[] = [];
+/** about a second of frames */
+const ENERGY_HISTORY = 60;
+const BEAT_RATIO = 1.35;
+let lastEnergy = 0;
 let lastBeat = 0;
+/** a beat that has started and is still rising */
+let inBeat = false;
+
+function detectBeat(now: number): void {
+	if (!beatAnalyser || !kick) return;
+	beatAnalyser.getFloatTimeDomainData(kick);
+	let e = 0;
+	for (let i = 0; i < kick.length; i++) e += kick[i]! * kick[i]!;
+	e /= kick.length;
+	const n = energies.length;
+	const avg = n ? energies.reduce((x, y) => x + y, 0) / n : 0;
+	const ratio = avg > 0 ? e / avg : 0;
+	const strength = Math.min(1, 0.35 + (ratio - BEAT_RATIO) * 0.4);
+	if (inBeat) {
+		if (e > lastEnergy) beat = Math.max(beat, strength);
+		else inBeat = false;
+	} else if (n >= 20 && e > 1e-5 && e > lastEnergy && ratio >= BEAT_RATIO && now - lastBeat > 280) {
+		inBeat = true;
+		lastBeat = now;
+		beat = Math.max(beat, strength);
+	}
+	lastEnergy = e;
+	energies.push(e);
+	if (energies.length > ENERGY_HISTORY) energies.shift();
+}
+
+// Each bar shows how loud its range is against that range's own recent
+// quietest and loudest (a floor and a ceiling that follow the song), so a
+// bass that is always loud does not keep its bar at the top, and a loud
+// chorus does not raise all six: a bar moves when its part of the song moves.
+const floors = new Array<number>(BANDS).fill(Number.NaN);
+const ceilings = new Array<number>(BANDS).fill(Number.NaN);
+/** a bar's range is never narrower than this (dB): a steady sound stays low */
+const MIN_RANGE = 12;
+
+function bandLevel(b: number, db: number, dt: number): number {
+	if (db < -95) return 0;
+	// (a new song: its first sound sets the range, rather than the last song's)
+	if (Number.isNaN(floors[b]!)) {
+		floors[b] = db - 6;
+		ceilings[b] = db + 6;
+	}
+	floors[b] = db < floors[b]! ? ease(floors[b]!, db, dt, 0.08) : ease(floors[b]!, db, dt, 1.5);
+	ceilings[b] = db > ceilings[b]! ? ease(ceilings[b]!, db, dt, 0.03) : ease(ceilings[b]!, db, dt, 1.5);
+	const top = Math.max(ceilings[b]!, floors[b]! + MIN_RANGE);
+	const v = Math.min(1, Math.max(0, (db - floors[b]!) / (top - floors[b]!)));
+	// (a little curve: the small movements stay small, the hits stand out)
+	return v ** 1.4;
+}
+
+/** how strong the last beat was (0–1), fading; the light follows it smoothly */
+let beat = 0;
+let lastFrame = 0;
+
+/** Moves `from` toward `to` as if over `seconds` (the same on a 60 Hz and a 120 Hz screen). */
+const ease = (from: number, to: number, dt: number, seconds: number) => from + (to - from) * (1 - Math.exp(-dt / seconds));
 
 function frame(): void {
 	raf = null;
 	const a = audio;
 	if (!a) return;
-	if (analyser && freq && !a.paused) {
-		analyser.getByteFrequencyData(freq);
-		const n = freq.length;
-		// six bands, spread the way an ear hears (more room for the lows)
+	const now = performance.now();
+	// (seconds since the last frame; a frame after a pause counts as one)
+	const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / 60;
+	lastFrame = now;
+	const playing = !a.paused;
+	if (analyser && freq && playing) {
+		detectBeat(now);
+		analyser.getFloatFrequencyData(freq);
 		for (let b = 0; b < BANDS; b++) {
-			const from = Math.floor(2 ** ((b / BANDS) * Math.log2(n * 0.6)));
-			const to = Math.max(from + 1, Math.floor(2 ** (((b + 1) / BANDS) * Math.log2(n * 0.6))));
-			let sum = 0;
-			for (let i = from; i < to; i++) sum += freq[i]!;
-			const v = sum / (to - from) / 255;
-			// soft: it rises quickly and falls slowly
-			const prev = levels.bands[b]!;
-			levels.bands[b] = v > prev ? prev + (v - prev) * 0.5 : prev + (v - prev) * 0.12;
+			const [from, to] = bandBins[b]!;
+			// (the range's power, averaged as power, back in dB)
+			let power = 0;
+			for (let i = from; i < to; i++) power += 10 ** (freq[i]! / 10);
+			let v = bandLevel(b, 10 * Math.log10(power / (to - from) || 1e-12), dt);
+			// (the kick's bar jumps with each beat, even over a bass that never stops)
+			if (b === 0) v = Math.max(v, beat * 0.95);
+			// soft: up quickly, down a little slower
+			levels.bands[b] = ease(levels.bands[b]!, v, dt, v > levels.bands[b]! ? 0.035 : 0.14);
 		}
-		let bass = 0;
-		for (let i = 1; i <= 6; i++) bass += freq[i]!;
-		bass /= 6 * 255;
-		bassAverage = bassAverage * 0.97 + bass * 0.03;
-		const now = performance.now();
-		if (bass > 0.3 && bass > bassAverage * 1.25 && now - lastBeat > 180) {
+	} else if (!analyser && playing) {
+		// (no analyser: a soft movement of their own, about 120 beats a minute)
+		const t = now / 1000;
+		for (let b = 0; b < BANDS; b++) {
+			const target = 0.35 + 0.3 * Math.sin(t * (1.7 + b * 0.53) + b * 1.9) * Math.sin(t * 0.9 + b);
+			levels.bands[b] = ease(levels.bands[b]!, Math.max(0.08, target), dt, 0.12);
+		}
+		if (now - lastBeat > 500) {
 			lastBeat = now;
-			const strength = Math.min(1, (bass / Math.max(0.05, bassAverage) - 1) * 1.6);
-			levels.glow = Math.max(levels.glow, 0.35 + strength * 0.65);
+			beat = Math.max(beat, 0.4);
 		}
-		levels.glow *= 0.93;
 	} else {
-		for (let b = 0; b < BANDS; b++) levels.bands[b]! *= 0.85;
-		levels.glow *= 0.9;
+		for (let b = 0; b < BANDS; b++) levels.bands[b] = ease(levels.bands[b]!, 0, dt, 0.1);
 	}
+	// a beat fades in about a fifth of a second; the light rises with it at once and follows it down
+	beat = ease(beat, 0, dt, 0.18);
+	const target = playing ? beat : 0;
+	levels.glow = target > levels.glow ? ease(levels.glow, target, dt, 0.025) : ease(levels.glow, target, dt, 0.08);
 	for (const fn of frameListeners) fn();
 	const still = levels.glow > 0.01 || levels.bands.some((v) => v > 0.01);
-	if ((a && !a.paused) || still) raf = requestAnimationFrame(frame);
+	if (playing || still) raf = requestAnimationFrame(frame);
+	else lastFrame = 0;
 }
 
 function startFrames(): void {
 	if (raf === null) raf = requestAnimationFrame(frame);
-}
-
-/** The average color of a picture's edges ("rgb(…)"), for the glow around it. */
-async function edgeColor(url: string): Promise<string | null> {
-	try {
-		const img = new Image();
-		img.src = url;
-		await img.decode();
-		const size = 24;
-		const canvas = document.createElement("canvas");
-		canvas.width = canvas.height = size;
-		const c = canvas.getContext("2d", { willReadFrequently: true });
-		if (!c) return null;
-		c.drawImage(img, 0, 0, size, size);
-		const px = c.getImageData(0, 0, size, size).data;
-		let r = 0;
-		let g = 0;
-		let b = 0;
-		let n = 0;
-		for (let y = 0; y < size; y++) {
-			for (let x = 0; x < size; x++) {
-				if (x > 1 && x < size - 2 && y > 1 && y < size - 2) continue;
-				const i = (y * size + x) * 4;
-				r += px[i]!;
-				g += px[i + 1]!;
-				b += px[i + 2]!;
-				n++;
-			}
-		}
-		return `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
-	} catch {
-		return null;
-	}
 }
 
 function updateMediaSession(t: Track, cover: string | null): void {
@@ -204,7 +290,11 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	}
 	const { title, artist } = songNames(a);
 	const track: Track = { messageId: m.id, conversationId: m.conversationId, attachment: a, title, artist, unplayedFromOther: m.senderId !== me && !m.playedAt };
-	music.set((s) => ({ ...s, track, position: 0, duration: a.meta.durationMs ?? 0, cover: null, edge: null }));
+	music.set((s) => ({ ...s, track, position: 0, duration: a.meta.durationMs ?? 0, cover: null }));
+	// (the bars and the beat learn the new song from its start)
+	floors.fill(Number.NaN);
+	ceilings.fill(Number.NaN);
+	energies.length = 0;
 	const el = element();
 	// (it streams: the server answers ranges)
 	el.src = videoAddress(a);
@@ -218,10 +308,9 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	if (track.unplayedFromOther) markPlayed(m.id);
 	if (a.hasPoster) {
 		loadPoster(a)
-			.then(async (cover) => {
-				const edge = await edgeColor(cover);
+			.then((cover) => {
 				if (music.get().track?.messageId !== m.id) return;
-				music.set((s) => ({ ...s, cover, edge }));
+				music.set((s) => ({ ...s, cover }));
 				updateMediaSession(track, cover);
 			})
 			.catch(() => undefined);
@@ -291,7 +380,7 @@ export function stopMusic(): void {
 		audio.removeAttribute("src");
 		audio.load();
 	}
-	music.set({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, edge: null });
+	music.set({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null });
 }
 
 /** A song message that was deleted: it stops if it is the one playing. */

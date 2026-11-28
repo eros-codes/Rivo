@@ -31,8 +31,12 @@ export function pathOf(storageKey: string): string {
 }
 
 /** Whether the disk has room for `bytes` more without going over the limit. */
+let mediaDirMade = false;
 export async function roomFor(bytes: number): Promise<boolean> {
-	await fs.promises.mkdir(config.media.dir, { recursive: true });
+	if (!mediaDirMade) {
+		await fs.promises.mkdir(config.media.dir, { recursive: true });
+		mediaDirMade = true;
+	}
 	const s = await fs.promises.statfs(config.media.dir);
 	// measured the way `df` shows it (Use%): what is used, of what is used
 	// plus what is still free for this server (the root reserve not counted)
@@ -92,7 +96,8 @@ export async function* readRange(a: AttachmentRow, start: number, end: number): 
 	try {
 		for (let i = Math.floor(start / CHUNK_BYTES); i <= Math.floor(end / CHUNK_BYTES); i++) {
 			const span = storedSpan(a.size, i);
-			const buf = Buffer.alloc(span.length);
+			// (only what was read is used: a short read is a cut file, and does not open)
+			const buf = Buffer.allocUnsafe(span.length);
 			const { bytesRead } = await fh.read(buf, 0, span.length, span.position);
 			const plain = openChunk(k, i, buf.subarray(0, bytesRead));
 			const from = i * CHUNK_BYTES;
@@ -123,8 +128,12 @@ async function writeWhole(k: FileKey, plain: Buffer): Promise<void> {
 	await fs.promises.rename(tmp, file);
 }
 
-/** A picture's decoded size is bounded (a few bytes can claim to be huge). */
-const MAX_INPUT_PIXELS = 50_000_000;
+/**
+ * A picture's decoded size is bounded (a few bytes can claim to be huge): 25
+ * megapixels is about 100 MB decoded, on a small server. The app sends at
+ * most 2560 px on a side (6.5 MP); a bigger one comes from elsewhere.
+ */
+const MAX_INPUT_PIXELS = 25_000_000;
 
 // decoding a picture is real work: one at a time, a few waiting
 let imageQueue: Promise<unknown> = Promise.resolve();

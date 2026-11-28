@@ -543,3 +543,17 @@ test("an album: several photos and videos in one message, in order; only those; 
 	assert.equal((await a.del(`/api/messages/${m.id}`)).status, 200);
 	for (const k of keys) assert.equal(existsSync(fileOf(srv, k)), false);
 });
+
+test("HEAD says what a file is and how big without reading it, and does not use up a one-time file", async () => {
+	const { a, b, convId } = await pair(["Tom", "Uli"]);
+	const data = randomBytes(70 * KiB);
+	const doc = await upload(a, convId, data, { meta: { name: "x.bin" } });
+	const sent = (await send(a, { conversationId: convId, attachmentId: doc.id, text: "", isOneTime: true })).data as LiveMessage;
+	const head = await fetch(`${srv.base}/api/attachments/${doc.id}`, { method: "HEAD", headers: { Cookie: b.cookieHeader() } });
+	assert.equal(head.status, 200);
+	assert.equal(head.headers.get("content-length"), String(data.length));
+	assert.equal(head.headers.get("content-type"), "application/octet-stream");
+	assert.equal((await b.db<{ playedAt: Date | null }>("message", "findUnique", { where: { id: sent.id } })).playedAt, null, "not used up");
+	assert.ok((await b.bytes(`/api/attachments/${doc.id}`)).body.equals(data));
+	assert.notEqual((await b.db<{ playedAt: Date | null }>("message", "findUnique", { where: { id: sent.id } })).playedAt, null, "downloaded: used up");
+});

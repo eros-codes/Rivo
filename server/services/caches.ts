@@ -33,6 +33,8 @@ export interface Recipient {
 export interface Member {
 	userId: number;
 	isDeleted: boolean;
+	/** the first message they may see (a group that hides its history, a chat they cleared) */
+	visibleFromId: number;
 }
 
 const membership = new Map<string, { res: boolean; ts: number }>(); // `${convId}:${userId}`
@@ -140,14 +142,14 @@ export async function getMembersCached(convId: number, fresh = false): Promise<M
 	if (!fresh && hit && Date.now() - hit.ts < TTL) return hit.data;
 	const rows = await prisma.conversationMember.findMany({
 		where: { conversationId: convId, leftAt: null },
-		select: { userId: true, user: { select: { isDeleted: true } } },
+		select: { userId: true, visibleFromId: true, user: { select: { isDeleted: true } } },
 	});
 	const seen = new Set<number>();
 	const data: Member[] = [];
 	for (const r of rows) {
 		if (seen.has(r.userId)) continue;
 		seen.add(r.userId);
-		data.push({ userId: r.userId, isDeleted: !!r.user?.isDeleted });
+		data.push({ userId: r.userId, isDeleted: !!r.user?.isDeleted, visibleFromId: r.visibleFromId });
 	}
 	put(members, convId, { data, ts: Date.now() }, MAX);
 	return data;

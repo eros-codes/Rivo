@@ -127,9 +127,19 @@ export async function blockedError(convId: number, userId: number): Promise<stri
 const isGroupChat = isMultiChat;
 
 /** Whether `userId` may do what `right` allows in a group chat (their role, read fresh). */
-async function mayInGroup(convId: number, userId: number, right: AdminRight): Promise<boolean> {
+export async function mayInGroup(convId: number, userId: number, right: AdminRight): Promise<boolean> {
 	const m = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { role: true, rights: true } });
 	return !!m && can({ role: m.role as GroupRole, rights: m.rights as AdminRight[] }, right);
+}
+
+/**
+ * Whether `userId` is in the chat now and may see message `messageId` in it
+ * (a group that hides its history from people who join: not what came
+ * before; a chat they cleared for themselves: not what they cleared).
+ */
+export async function mayReach(convId: number, userId: number, messageId: number): Promise<boolean> {
+	const m = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { visibleFromId: true } });
+	return !!m && messageId >= m.visibleFromId;
 }
 
 /** Truncates to whole minutes (capsules are scheduled with minute precision). */
@@ -252,7 +262,7 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		const src = await prisma.message.findUnique({ where: { id: forwardOf }, include: { sender: { select: { name: true } }, attachments: true, conversation: { select: { type: true, title: true } } } });
 		// someone else's one-time message or sealed capsule is not theirs to pass on
 		const unavailable =
-			!src || src.isDeleted || src.kind === "service" || (src.senderId !== actor.userId && (src.isOneTime || isCapsuleLocked(src))) || !(await isMember(src.conversationId, actor.userId));
+			!src || src.isDeleted || src.kind === "service" || (src.senderId !== actor.userId && (src.isOneTime || isCapsuleLocked(src))) || !(await mayReach(src.conversationId, actor.userId, src.id));
 		const body = unavailable ? null : decryptBody(src);
 		if (!src || !body?.ok) return { error: NOT_FORWARDABLE };
 		if (src.kind !== "text") {
@@ -275,7 +285,7 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 	let replyToText: string | null = null;
 	if (replyToId) {
 		const target = await prisma.message.findUnique({ where: { id: replyToId }, include: { sender: { select: { name: true } } } });
-		if (!target || target.conversationId !== convId || target.kind === "service") return { error: "Invalid replyToId" };
+		if (!target || target.conversationId !== convId || target.kind === "service" || !(await mayReach(convId, actor.userId, target.id))) return { error: "Invalid replyToId" };
 		replyToSenderId = target.senderId;
 		replyToName = target.sender?.name?.slice(0, 100) || null;
 		// nothing is quoted from a deleted message, a one-time message (it must
@@ -539,6 +549,10 @@ export async function editMessageAs(actor: Actor, { messageId: msgId, text: plai
 		if (message.isTimeCapsule && !message.openedAt) return { error: "Cannot edit a sealed time capsule" };
 		if (message.isOneTime) return { error: "One-time messages cannot be edited" };
 		if (message.forwardedFrom) return { error: "Forwarded messages cannot be edited" };
+		// only while in the chat (someone who left or was removed changes nothing in it);
+		// a channel's post only while its author may still post there
+		if (!(await isMember(message.conversationId, actor.userId))) return { error: ERR.forbidden };
+		if ((await chatTypeOf(message.conversationId)) === "channel" && !(await mayInGroup(message.conversationId, actor.userId, "post"))) return { error: ERR.forbidden };
 		// an edit reaches the other person like a message does
 		const blocked = await blockedError(message.conversationId, actor.userId);
 		if (blocked) return { error: blocked };
@@ -570,7 +584,7 @@ export async function editMessageAs(actor: Actor, { messageId: msgId, text: plai
 			message.conversationId,
 			"message:edited",
 			{ messageId: msgId, conversationId: message.conversationId, text: plain, isEdited: true, updatedAt: iso(updated.updatedAt) },
-			{ exceptSocketId: actor.socketId ?? null },
+			{ exceptSocketId: actor.socketId ?? null, messageId: msgId },
 		);
 		return { success: true, text: plain, updatedAt: iso(updated.updatedAt) };
 	} catch (e) {
@@ -586,11 +600,23 @@ export async function deleteMessagesAs(actor: Actor, { messageIds: ids }: Delete
 		if (rows.length !== ids.length) return { error: ERR.forbidden };
 		// one's own messages; in a group, anyone's for someone with the "messages" right
 		// (a line about the group itself only by them)
-		const allowed = new Map<number, boolean>();
+		// only while in the chat (someone who left or was removed changes nothing in it);
+		// a channel's post by its author only while they may still post there
+		const inChat = new Map<number, boolean>();
+		const moderates = new Map<number, boolean>();
+		const posts = new Map<number, boolean>();
 		for (const m of rows) {
-			if (m.senderId === actor.userId && m.kind !== "service") continue;
-			if (!allowed.has(m.conversationId)) allowed.set(m.conversationId, (await isGroupChat(m.conversationId)) && (await mayInGroup(m.conversationId, actor.userId, "messages")));
-			if (!allowed.get(m.conversationId)) return { error: ERR.forbidden };
+			const c = m.conversationId;
+			if (!inChat.has(c)) inChat.set(c, await isMember(c, actor.userId));
+			if (!inChat.get(c)) return { error: ERR.forbidden };
+			if (!moderates.has(c)) moderates.set(c, (await isGroupChat(c)) && (await mayInGroup(c, actor.userId, "messages")));
+			if (m.senderId === actor.userId && m.kind !== "service") {
+				if (!posts.has(c)) posts.set(c, (await chatTypeOf(c)) !== "channel" || (await mayInGroup(c, actor.userId, "post")));
+				if (posts.get(c) || moderates.get(c)) continue;
+				return { error: ERR.forbidden };
+			}
+			// someone else's: a moderator, and only what they may see
+			if (!moderates.get(c) || !(await mayReach(c, actor.userId, m.id))) return { error: ERR.forbidden };
 		}
 		const live = rows.filter((m) => !m.isDeleted);
 		if (live.length === 0) return { success: true, deleted: ids };
@@ -614,7 +640,7 @@ export async function deleteMessagesAs(actor: Actor, { messageIds: ids }: Delete
 					convId,
 					"message:deleted",
 					{ messageId: m.id, conversationId: convId, senderId: m.senderId, isSeen: !!m.isSeen, updatedAt: iso(now) },
-					{ exceptSocketId: actor.socketId ?? null },
+					{ exceptSocketId: actor.socketId ?? null, messageId: m.id },
 				);
 			}
 		}
@@ -629,7 +655,7 @@ export async function togglePinAs(actor: Actor, { messageId: msgId }: { messageI
 	try {
 		const message = await prisma.message.findUnique({ where: { id: msgId } });
 		if (!message || message.isDeleted) return { error: "Not found" };
-		if (!(await isMember(message.conversationId, actor.userId))) return { error: ERR.forbidden };
+		if (!(await mayReach(message.conversationId, actor.userId, message.id))) return { error: ERR.forbidden };
 		// someone else's sealed capsule cannot be pinned (its text is hidden)
 		if (isCapsuleLocked(message) && message.senderId !== actor.userId) return { error: ERR.forbidden };
 		if (message.kind === "service") return { error: ERR.service };
@@ -646,7 +672,7 @@ export async function togglePinAs(actor: Actor, { messageId: msgId }: { messageI
 			message.conversationId,
 			"message:pinned",
 			{ messageId: msgId, conversationId: message.conversationId, isPinned: updated.isPinned, updatedAt: iso(updated.updatedAt) },
-			{ exceptSocketId: actor.socketId ?? null },
+			{ exceptSocketId: actor.socketId ?? null, messageId: msgId },
 		);
 		return { success: true, isPinned: updated.isPinned };
 	} catch (e) {
@@ -662,7 +688,7 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 			select: { id: true, conversationId: true, senderId: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true, kind: true },
 		});
 		if (!message || message.isDeleted) return { error: ERR.notFound };
-		if (!(await isMember(message.conversationId, actor.userId))) return { error: ERR.forbidden };
+		if (!(await mayReach(message.conversationId, actor.userId, message.id))) return { error: ERR.forbidden };
 		if (message.kind === "service") return { error: ERR.service };
 		const rows = await getRecipientsCached(message.conversationId);
 		const { blockedByMe, blockedByOther } = blockState(rows, actor.userId);
@@ -693,7 +719,7 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 			emoji,
 			action,
 			updatedAt: iso(updated.updatedAt),
-		});
+		}, { messageId: msgId });
 
 		// the author hears about it when the app is not open
 		const authorId = message.senderId;
@@ -813,7 +839,7 @@ export async function markPlayedAs(actor: Actor, { messageId }: { messageId: num
 			where: { id: messageId },
 			select: { id: true, conversationId: true, senderId: true, kind: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true },
 		});
-		if (!m || m.isDeleted || !(await isMember(m.conversationId, actor.userId))) return { error: ERR.notFound };
+		if (!m || m.isDeleted || !(await mayReach(m.conversationId, actor.userId, m.id))) return { error: ERR.notFound };
 		// only a file, only its recipient, never a sealed capsule
 		if (m.kind === "text" || m.kind === "service" || m.senderId === actor.userId || isCapsuleLocked(m)) return { error: ERR.invalid };
 		const playedAt = await setPlayed(m, actor.userId);
@@ -827,7 +853,7 @@ export async function markPlayedAs(actor: Actor, { messageId }: { messageId: num
 /** `by` listened to / opened the file (once: the first time stays) and the chat is told; the time it has. */
 export async function setPlayed(m: { id: number; conversationId: number }, by: number): Promise<Date> {
 	const { at, first } = await recordPlayed(m.id, m.conversationId, by);
-	if (first) await deliverToConversation(m.conversationId, "message:played", { messageId: m.id, conversationId: m.conversationId, playedAt: iso(at), updatedAt: iso(at) });
+	if (first) await deliverToConversation(m.conversationId, "message:played", { messageId: m.id, conversationId: m.conversationId, playedAt: iso(at), updatedAt: iso(at) }, { messageId: m.id });
 	return at;
 }
 
@@ -847,6 +873,8 @@ export async function clearConversation(userId: number, convId: number, { upToId
 			where: { id: me.id },
 			data: { visibleFromId: Math.max(me.visibleFromId, newest.id + 1), ...(me.lastReadId < newest.id ? { lastReadId: newest.id, lastReadAt: now, readChangedAt: now } : {}) },
 		});
+		// (what they may see changed: events about what they cleared no longer reach them)
+		invalidateConversation(convId);
 		emitToUser(userId, "messages:bulk-deleted", { conversationId: convId, upToId: newest.id });
 		return { success: true, upToId: newest.id };
 	}

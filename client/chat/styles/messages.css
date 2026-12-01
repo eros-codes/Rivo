@@ -370,6 +370,10 @@ span.reaction-badge { cursor: inherit; }
 	color: transparent;
 	text-shadow: none;
 }
+/* a link or an @name under it is not followed before it is shown (the tap shows it) */
+.message-spoiler:not(.shown) * {
+	pointer-events: none;
+}
 .message-spoiler:not(.shown) {
 	background: repeating-linear-gradient(45deg, rgba(127, 127, 127, 0.55) 0 3px, rgba(127, 127, 127, 0.35) 3px 6px);
 	animation: spoiler-shimmer 1.2s linear infinite;

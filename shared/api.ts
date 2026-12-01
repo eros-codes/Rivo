@@ -374,7 +374,8 @@ export interface GroupInfo {
 	members: GroupMember[];
 }
 /** Why someone was not put in a group: blocked either way, only their contacts may, account gone, already in it, the group is full, removed by an admin (only an admin brings them back). */
-export type AddRefusal = "blocked" | "privacy" | "gone" | "member" | "full" | "removed";
+/** "limit": someone who does not know the adder, past the strangers one may add in a day */
+export type AddRefusal = "blocked" | "privacy" | "gone" | "member" | "full" | "removed" | "limit";
 export interface AddResult {
 	added: number[];
 	refused: { userId: number; reason: AddRefusal }[];

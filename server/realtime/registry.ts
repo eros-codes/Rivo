@@ -132,13 +132,15 @@ export interface DeliverOptions<P> {
 	 * else sees it).
 	 */
 	selfId?: number | null;
+	/** the message the event is about: someone who may not see it (from before their history starts) is not told */
+	messageId?: number | null;
 }
 
 export async function deliverToConversation<E extends keyof ServerEvents>(
 	convId: number,
 	event: E,
 	payload: ServerEvents[E] | null,
-	{ exceptSocketId = null, perUser = null, selfId = null }: DeliverOptions<ServerEvents[E]> = {},
+	{ exceptSocketId = null, perUser = null, selfId = null, messageId = null }: DeliverOptions<ServerEvents[E]> = {},
 ): Promise<void> {
 	if (io && (await chatTypeOf(convId)) === "channel") {
 		const shared = perUser ? perUser(0) : payload;
@@ -154,7 +156,8 @@ export async function deliverToConversation<E extends keyof ServerEvents>(
 		return;
 	}
 	const members = await getMembersCached(convId);
-	for (const { userId } of members) {
+	for (const { userId, visibleFromId } of members) {
+		if (messageId !== null && messageId < visibleFromId) continue;
 		const p = perUser ? perUser(userId) : payload;
 		if (p === undefined || p === null) continue;
 		emitToUser(userId, event, p, { exceptSocketId });

@@ -25,6 +25,7 @@ import { meOf } from "../utils/wire.ts";
 import { codeOf } from "../utils/errors.ts";
 import { reply } from "../http/reply.ts";
 import { takeOut } from "../services/groups.ts";
+import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { pictureBudget, receivePicture, removePictures, savePicture } from "../utils/pictures.ts";
 
 const router = Router();
@@ -182,6 +183,8 @@ router.post("/:id/chat", requireAuth, async (req, res) => {
 	if (target === req.userId) return void res.status(400).json({ error: "That is you: your Saved Messages are for that" });
 	try {
 		const exists = await prisma.conversation.findUnique({ where: { pairKey: pairKeyOf(req.userId, target) }, select: { id: true } });
+		// a new chat is a write (and ids are only numbers): it comes out of the action budget
+		if (!exists && !spendBudget(req.userId, 2)) return void res.status(429).json(RATE_LIMITED);
 		if (!exists) {
 			const may = await mayMessage(req.userId, target);
 			if (!may.ok) return void res.status(may.reason === "gone" ? 404 : 403).json({ error: REFUSED[may.reason] });

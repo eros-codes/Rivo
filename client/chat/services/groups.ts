@@ -105,6 +105,7 @@ const REFUSAL: Record<AddRefusal, string> = {
 	member: "is already in it",
 	full: "didn't fit: a group has 200 people at most",
 	removed: "was removed by an admin (only an admin can add them back)",
+	limit: "doesn't know you, and you've added many such people today (send them the invite link)",
 };
 
 /** Says who could not be put in the group, and why ("Sam only lets their contacts add them"). */

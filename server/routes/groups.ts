@@ -10,7 +10,7 @@ import type { InvitePreview } from "../../shared/api.ts";
 import { isPublicNameTaken } from "../utils/userLookup.ts";
 import { joinRoom } from "../realtime/registry.ts";
 import { mayPromote, mayRemove } from "../../shared/groups.ts";
-import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
+import { batchCost, RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { channelRoom, invalidateConversation } from "../services/caches.ts";
 import { contactRowFor, emitContactUpsert } from "../services/contacts.ts";
 import {
@@ -83,7 +83,8 @@ router.post(
 	requireAuth,
 	handle("POST /groups", async (req, res) => {
 		const body = parse(res, CreateGroup, req.body);
-		if (!body || !budget(req, res, 5)) return;
+		// (each 20 people put in it cost one more: nobody fills groups with everyone at once)
+		if (!body || !budget(req, res, 5 + batchCost(body.userIds.length, 20) - 1)) return;
 		const channel = body.type === "channel";
 		// a public channel's @name: nobody's, no other channel's
 		const username = channel && body.username ? body.username : null;
@@ -328,7 +329,7 @@ router.post(
 		const g = await groupOr404(req, res);
 		if (!g) return;
 		const body = parse(res, AddMembers, req.body);
-		if (!body || !budget(req, res, 2)) return;
+		if (!body || !budget(req, res, 1 + batchCost(body.userIds.length, 20))) return;
 		if (!mayInvite(g.place, g.group.membersCanAdd)) return void res.status(403).json({ error: NOT_ALLOWED });
 		return void reply(res, "POST /api/groups/:id/members", await addPeople(g, body.userIds));
 	}),
@@ -391,6 +392,11 @@ router.post(
 	handle("POST /groups/:id/leave", async (req, res) => {
 		const g = await groupOr404(req, res);
 		if (!g || !budget(req, res, 1)) return;
+		// a channel's owner hands it to an admin: with none (and subscribers in it), they make one first, or delete it
+		if (g.channel && g.place.role === "owner") {
+			const [admins, count] = await Promise.all([prisma.conversationMember.count({ where: { conversationId: g.group.id, leftAt: null, role: "admin" } }), memberCountOf(g.group.id)]);
+			if (admins === 0 && count > 1) return void res.status(409).json({ error: "Make someone an admin first (the channel goes to them), or delete it" });
+		}
 		await takeOut(g.group.id, req.userId, null);
 		return void reply(res, "POST /api/groups/:id/leave", { success: true });
 	}),

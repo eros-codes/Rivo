@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { closeDb, db, startServer, type TestServer } from "../support/backend.ts";
 import { befriend, live, newUser, ok, sleep, type TestSocket, type TestUser } from "../support/client.ts";
 import type { ServiceEvent } from "../../shared/api.ts";
+import { STRANGER_ADDS_PER_DAY } from "../../shared/limits.ts";
 
 let srv: TestServer;
 before(async () => {
@@ -293,4 +294,91 @@ test("seen by: only its sender asks; who read it and when; not someone who joine
 	assert.deepEqual((await seen(own)).data, { count: 1, people: null, reason: "old" });
 	so.close();
 	sb.close();
+});
+
+test("hidden history: someone who joins later cannot reach what came before by its id (forward, reply, react, pin, a moderator's delete), and is not told of changes to it", async () => {
+	const [own, late, other] = await Promise.all([newUser(srv.base, "Vera"), newUser(srv.base, "Leon"), newUser(srv.base, "Omar")]);
+	const convId = (await makeGroup(own, "Quiet", [])).row.conversationId;
+	const so = await own.socket().ready;
+	const old = await say(so, convId, "said before Leon came");
+	await own.patch(`/api/groups/${convId}`, { historyVisible: false });
+	const token = (await info(own, convId)).data.inviteLink!.slice(2);
+	assert.equal((await late.post(`/api/groups/join/${token}`)).status, 200);
+	// an admin who may pin and delete anyone's messages
+	assert.equal((await own.patch(`/api/groups/${convId}/members/${late.me.id}`, { role: "admin", rights: ["pin", "messages"] })).status, 200);
+	const sl = await late.socket().ready;
+	const mine = (await late.post<"POST /api/contacts">("/api/contacts", { username: other.username })).data.conversationId;
+
+	assert.ok("error" in (await sl.request("message:send", { conversationId: mine, forwardOf: old.id, clientId: cid() })), "no forward of it");
+	assert.ok("error" in (await sl.request("message:send", { conversationId: convId, text: "re", replyToId: old.id, clientId: cid() })), "no reply quoting it");
+	assert.ok("error" in (await sl.request("reaction:add", { messageId: old.id, emoji: "👍" })), "no reaction");
+	assert.ok("error" in (await sl.request("message:pin", { messageId: old.id })), "no pin");
+	assert.ok("error" in (await sl.request("messages:delete", { messageIds: [old.id] })), "no deleting what he may not see");
+
+	// the owner edits and pins it: Leon's devices hear nothing of it
+	ok(await so.request("message:edit", { messageId: old.id, text: "said before Leon came (edited)" }));
+	ok(await so.request("message:pin", { messageId: old.id }));
+	const fresh = await say(so, convId, "after Leon");
+	await sl.waitFor("message:new", (m) => m.id === fresh.id);
+	assert.equal(sl.of("message:edited").filter((e) => e.messageId === old.id).length, 0);
+	assert.equal(sl.of("message:pinned").filter((e) => e.messageId === old.id).length, 0);
+	// what came after is his to act on
+	ok(await sl.request("reaction:add", { messageId: fresh.id, emoji: "👍" }));
+	so.close();
+	sl.close();
+});
+
+test("out of the group: one's old messages are not edited or deleted from outside it", async () => {
+	const [own, gone] = await Promise.all([newUser(srv.base, "Gil"), newUser(srv.base, "Ivy")]);
+	const convId = (await makeGroup(own, "Past", [gone])).row.conversationId;
+	const sg = await gone.socket().ready;
+	const m = await say(sg, convId, "mine");
+	assert.equal((await gone.post(`/api/groups/${convId}/leave`)).status, 200);
+	assert.ok("error" in (await sg.request("message:edit", { messageId: m.id, text: "changed from outside" })));
+	assert.ok("error" in (await sg.request("messages:delete", { messageIds: [m.id] })));
+	assert.equal(live((await page(own, convId)).data.messages.find((x) => x.id === m.id)).text, "mine");
+	sg.close();
+});
+
+test("admins: one with fewer rights does not demote or remove one with more", async () => {
+	const [own, big, small, mem] = await Promise.all([newUser(srv.base, "Owen"), newUser(srv.base, "Bea"), newUser(srv.base, "Sol"), newUser(srv.base, "Max")]);
+	const convId = (await makeGroup(own, "Ranks", [big, small, mem])).row.conversationId;
+	await own.patch(`/api/groups/${convId}/members/${big.me.id}`, { role: "admin", rights: ["info", "messages", "members", "pin", "admins"] });
+	await own.patch(`/api/groups/${convId}/members/${small.me.id}`, { role: "admin", rights: ["members", "admins"] });
+	assert.equal((await small.patch(`/api/groups/${convId}/members/${big.me.id}`, { role: "member" })).status, 403, "no demoting Bea");
+	assert.equal((await small.patch(`/api/groups/${convId}/members/${big.me.id}`, { role: "admin", rights: ["members"] })).status, 403, "nor cutting her rights");
+	assert.equal((await small.del(`/api/groups/${convId}/members/${big.me.id}`)).status, 403, "nor removing her");
+	// Bea has all of Sol's rights: she may
+	assert.equal((await big.patch(`/api/groups/${convId}/members/${small.me.id}`, { role: "admin", rights: ["members"] })).status, 200);
+	// a plain member is anyone's with the right
+	assert.equal((await small.del(`/api/groups/${convId}/members/${mem.me.id}`)).status, 200);
+});
+
+test("strangers: one may put only so many people who do not know them in groups a day; people who know them always", async () => {
+	const own = await newUser(srv.base, "Spam");
+	const strangers = await Promise.all(Array.from({ length: STRANGER_ADDS_PER_DAY + 1 }, (_, i) => newUser(srv.base, `S${i}`)));
+	const friend = await newUser(srv.base, "Fred");
+	// Fred saved him: he knows him
+	await befriend(friend, own);
+	const r = await own.post<"POST /api/groups">("/api/groups", { title: "Everyone", userIds: [...strangers.map((s) => s.me.id), friend.me.id] });
+	assert.equal(r.status, 201, JSON.stringify(r.data));
+	assert.equal(r.data.added.length, STRANGER_ADDS_PER_DAY + 1, "30 strangers and Fred");
+	assert.deepEqual(r.data.refused, [{ userId: strangers.at(-1)!.me.id, reason: "limit" }]);
+	assert.ok(r.data.added.includes(friend.me.id));
+});
+
+test("people who left: only the names of those whose messages one still sees, nothing else of them", async () => {
+	const [own, talker, quiet, viewer] = await Promise.all([newUser(srv.base, "Pia"), newUser(srv.base, "Tom"), newUser(srv.base, "Qin"), newUser(srv.base, "Val")]);
+	const convId = (await makeGroup(own, "Former", [talker, quiet, viewer])).row.conversationId;
+	const st = await talker.socket().ready;
+	await say(st, convId, "I was here");
+	st.close();
+	await talker.post(`/api/groups/${convId}/leave`);
+	await own.del(`/api/groups/${convId}/members/${quiet.me.id}`);
+	const people = (await info(viewer, convId)).data.members;
+	const tom = people.find((m) => m.person.id === talker.me.id);
+	assert.ok(tom?.left);
+	assert.deepEqual([tom!.person.name, tom!.person.username, tom!.person.profilePics, tom!.person.lastSeen], ["Tom", "", [], null], "his name only");
+	// Qin left a line ("Pia removed Qin" is Pia's): never wrote, not listed
+	assert.equal(people.some((m) => m.person.id === quiet.me.id), false);
 });

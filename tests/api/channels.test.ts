@@ -167,3 +167,40 @@ test("views on scroll: a post on screen counts its reader once, old ones too; ne
 	assert.ok("error" in (await stranger.request("messages:viewed", { conversationId: convId, messageIds: [old.id] })));
 	for (const s of [so, sl, stranger]) s.close();
 });
+
+test("a deleted public channel: its @name is free again, nobody finds or joins it", async () => {
+	const [own, other] = await Promise.all([newUser(srv.base, "Dara"), newUser(srv.base, "Ezra")]);
+	const name = `gone${Date.now().toString(36)}`;
+	const convId = (await makeChannel(own, "Short lived", { username: name })).row.conversationId;
+	assert.equal((await own.del(`/api/groups/${convId}`)).status, 200);
+	assert.equal((await other.get(`/api/groups/by-username/${name}`)).status, 404);
+	assert.equal((await other.post(`/api/groups/${convId}/join`)).status, 404);
+	assert.equal((await other.patch("/api/users/me", { username: name })).status, 200, "the name is free");
+});
+
+test("a channel's subscribers upload nothing to it; an admin no longer allowed to post edits nothing there", async () => {
+	const [own, sub, adm] = await Promise.all([newUser(srv.base, "Fynn"), newUser(srv.base, "Gaia"), newUser(srv.base, "Hugo")]);
+	const convId = (await makeChannel(own, "Board", { people: [sub, adm] })).row.conversationId;
+	const up = await sub.post("/api/attachments", { conversationId: convId, kind: "file", mime: "text/plain", size: 10, meta: { name: "x.txt" } });
+	assert.equal(up.status, 403);
+	await own.patch(`/api/groups/${convId}/members/${adm.me.id}`, { role: "admin", rights: ["post"] });
+	const sa = await adm.socket().ready;
+	const p = await post(sa, convId, "a post");
+	await own.patch(`/api/groups/${convId}/members/${adm.me.id}`, { role: "member" });
+	assert.ok("error" in (await sa.request("message:edit", { messageId: p.id, text: "edited after" })));
+	sa.close();
+});
+
+test("a channel's owner leaves only for an admin to take it (with no admin, they make one first or delete it)", async () => {
+	const [own, sub, adm] = await Promise.all([newUser(srv.base, "Ines"), newUser(srv.base, "Jon"), newUser(srv.base, "Kai")]);
+	const convId = (await makeChannel(own, "Heirs", { people: [sub, adm] })).row.conversationId;
+	const refused = await own.post(`/api/groups/${convId}/leave`);
+	assert.equal(refused.status, 409, "no admin: a subscriber does not get it");
+	await own.patch(`/api/groups/${convId}/members/${adm.me.id}`, { role: "admin", rights: ["post"] });
+	assert.equal((await own.post(`/api/groups/${convId}/leave`)).status, 200);
+	const i = (await adm.get<"GET /api/groups/:id">(`/api/groups/${convId}`)).data;
+	assert.equal(i.myRole, "owner", "Kai, the admin, owns it now");
+	// someone alone in their channel leaves it: it goes with them
+	const solo = (await makeChannel(sub, "Alone")).row.conversationId;
+	assert.equal((await sub.post(`/api/groups/${solo}/leave`)).status, 200);
+});

@@ -59,6 +59,12 @@ export const CAPSULE_MAX_DELAY_MS = 365 * 24 * 60 * 60_000;
 
 /** People in a group, its owner included. */
 export const GROUP_MEMBERS_MAX = 200;
+/**
+ * People who do not know someone (have not saved them, never wrote to them,
+ * are in no group with them) that one person may put in groups and channels
+ * in a day: enough for real groups, too few to fill groups with strangers.
+ */
+export const STRANGER_ADDS_PER_DAY = 30;
 /** A group's title and its description. */
 export const GROUP_TITLE_MAX = 64;
 export const GROUP_ABOUT_MAX = 255;

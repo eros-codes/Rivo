@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import prisma from "../prisma.ts";
-import { GROUP_MEMBERS_MAX } from "../../shared/limits.ts";
+import { GROUP_MEMBERS_MAX, STRANGER_ADDS_PER_DAY } from "../../shared/limits.ts";
 import { ADMIN_RIGHTS, type AdminRight, type GroupRole } from "../../shared/schemas/groups.ts";
 import type { AddRefusal, AddResult, GroupInfo, GroupMember, ServiceEvent } from "../../shared/api.ts";
 import { can, mayInvite } from "../../shared/groups.ts";
@@ -16,7 +16,7 @@ import { iso, isoOrNull } from "../utils/wire.ts";
 import { deliverToConversation, emitToUser, joinRoom, leaveRoom, socketsOfUser } from "../realtime/registry.ts";
 import { channelRoom, invalidateConversation } from "./caches.ts";
 import { CONTACT_USER_SELECT, emitContactUpsert } from "./contacts.ts";
-import { FRESH } from "./conversations.ts";
+import { FRESH, pairKeyOf } from "./conversations.ts";
 import { DELETED, postService } from "./messages.ts";
 import { dropFilesOfDeleted } from "./media.ts";
 import { removePictures } from "../utils/pictures.ts";
@@ -113,19 +113,50 @@ async function enter(convId: number, userId: number, historyVisible: boolean, ch
 	return row.id;
 }
 
+// strangers one may add in a day (shared/limits.ts: STRANGER_ADDS_PER_DAY)
+const DAY_MS = 24 * 60 * 60 * 1000;
+const strangerAdds = new Map<number, number[]>(); // adder → when they added a stranger
+
+/** How many strangers `adder` may still add today. */
+function strangersLeft(adder: number, now = Date.now()): number {
+	const recent = (strangerAdds.get(adder) ?? []).filter((t) => t > now - DAY_MS);
+	if (recent.length) strangerAdds.set(adder, recent);
+	else strangerAdds.delete(adder);
+	return STRANGER_ADDS_PER_DAY - recent.length;
+}
+const countStranger = (adder: number) => strangerAdds.set(adder, [...(strangerAdds.get(adder) ?? []), Date.now()]);
+
+/** Of `ids`, those who know `adder`: saved them, wrote to them, or are in a group with them now (a channel says nothing: its subscribers do not know each other). */
+async function whoKnow(adder: number, ids: number[]): Promise<Set<number>> {
+	if (ids.length === 0) return new Set();
+	const [saved, wrote, together] = await Promise.all([
+		prisma.contact.findMany({ where: { ownerId: { in: ids }, contactId: adder }, select: { ownerId: true } }),
+		prisma.message.findMany({ where: { senderId: { in: ids }, conversation: { pairKey: { in: ids.map((id) => pairKeyOf(adder, id)) } } }, distinct: ["senderId"], select: { senderId: true } }),
+		prisma.conversationMember.findMany({
+			where: { userId: { in: ids }, leftAt: null, conversation: { type: "group", members: { some: { userId: adder, leftAt: null } } } },
+			distinct: ["userId"],
+			select: { userId: true },
+		}),
+	]);
+	return new Set([...saved.map((r) => r.ownerId), ...wrote.map((r) => r.senderId), ...together.map((r) => r.userId)]);
+}
+
 /**
  * Why each of `ids` may not be put in the group by `adder`, or null when they
  * may: an account that is gone, a block either way, someone in it already,
  * someone removed by an admin (only an admin brings them back), someone who
- * lets only their contacts add them and has not saved `adder`.
+ * lets only their contacts add them and has not saved `adder`, a stranger
+ * past today's STRANGER_ADDS_PER_DAY.
  */
-async function refusals(convId: number, adder: Place, ids: number[]): Promise<Map<number, AddRefusal | null>> {
-	const [users, blocks, saved, rows] = await Promise.all([
+async function refusals(convId: number, adder: Place, ids: number[]): Promise<{ why: Map<number, AddRefusal | null>; known: Set<number> }> {
+	const [users, blocks, saved, rows, known] = await Promise.all([
 		prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, isDeleted: true, privacyGroups: true } }),
 		prisma.block.findMany({ where: { OR: [{ blockerId: adder.userId, blockedId: { in: ids } }, { blockerId: { in: ids }, blockedId: adder.userId }] }, select: { blockerId: true, blockedId: true } }),
 		prisma.contact.findMany({ where: { ownerId: { in: ids }, contactId: adder.userId }, select: { ownerId: true } }),
 		prisma.conversationMember.findMany({ where: { conversationId: convId, userId: { in: ids } }, select: { userId: true, leftAt: true, banned: true } }),
+		whoKnow(adder.userId, ids),
 	]);
+	let left = strangersLeft(adder.userId);
 	const out = new Map<number, AddRefusal | null>();
 	for (const id of ids) {
 		const u = users.find((x) => x.id === id);
@@ -136,9 +167,13 @@ async function refusals(convId: number, adder: Place, ids: number[]): Promise<Ma
 		else if (blocks.some((b) => b.blockerId === id || b.blockedId === id)) why = "blocked";
 		else if (row?.banned && !can(adder, "members")) why = "removed";
 		else if (u.privacyGroups === "contacts" && !saved.some((c) => c.ownerId === id)) why = "privacy";
+		else if (!known.has(id)) {
+			if (left <= 0) why = "limit";
+			else left--;
+		}
 		out.set(id, why);
 	}
-	return out;
+	return { why: out, known };
 }
 
 /**
@@ -149,7 +184,7 @@ async function refusals(convId: number, adder: Place, ids: number[]): Promise<Ma
  */
 export async function addPeople(g: Placed, ids: number[], { quiet = false }: { quiet?: boolean } = {}): Promise<AddResult> {
 	const convId = g.group.id;
-	const why = await refusals(convId, g.place, ids);
+	const { why, known } = await refusals(convId, g.place, ids);
 	const result: AddResult = { added: [], refused: [] };
 	let room = g.channel ? Infinity : GROUP_MEMBERS_MAX - (await memberCountOf(convId));
 	const entered: { userId: number; memberId: number }[] = [];
@@ -164,6 +199,7 @@ export async function addPeople(g: Placed, ids: number[], { quiet = false }: { q
 			continue;
 		}
 		room--;
+		if (!known.has(id)) countStranger(g.place.userId);
 		entered.push({ userId: id, memberId: await enter(convId, id, g.group.historyVisible, g.channel) });
 		result.added.push(id);
 	}
@@ -198,8 +234,9 @@ function detach(convId: number, userId: number, memberId: number, reason: "left"
  * Takes `userId` out of the group: they left, or `by` removed them (and the
  * invite link no longer lets them back). The row stays (their messages keep
  * their name; receipts). An owner who leaves hands the group to the admin who
- * has been in it longest, else to the longest member; the last person to
- * leave takes it with them (its messages and files are removed).
+ * has been in it longest, else (a group, not a channel) to the longest
+ * member; the last person to leave takes it with them (its messages and
+ * files are removed).
  */
 export async function takeOut(convId: number, userId: number, by: number | null): Promise<void> {
 	const row = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { id: true, role: true, conversation: { select: { type: true } } } });
@@ -215,7 +252,14 @@ export async function takeOut(convId: number, userId: number, by: number | null)
 		return;
 	}
 	if (row.role === "owner") {
-		const heir = rest.find((m) => m.role === "admin") ?? rest[0]!;
+		// a channel goes only to one of its admins (never to a subscriber who
+		// happened to come first); with none, it goes with its owner — the app
+		// asks them to make an admin first (an account deleted takes it along)
+		const heir = rest.find((m) => m.role === "admin") ?? (channel ? null : rest[0]!);
+		if (!heir) {
+			await deleteGroup(convId);
+			return;
+		}
 		await prisma.conversationMember.update({ where: { id: heir.id }, data: { role: "owner", rights: [] } });
 		invalidateConversation(convId);
 		await emitContactUpsert(heir.userId, heir.id);
@@ -231,11 +275,15 @@ export async function takeOut(convId: number, userId: number, by: number | null)
 	await emitGroupUpdated(convId);
 }
 
-/** A group nobody is in anymore: its messages, files, photo and link go. */
+/**
+ * A group nobody is in anymore: its messages, files, photo and link go, and a
+ * public channel's @name (nobody finds or joins it by that anymore, and the
+ * name is free for someone else).
+ */
 async function wipe(convId: number): Promise<void> {
 	await prisma.message.updateMany({ where: { conversationId: convId, isDeleted: false }, data: { ...DELETED, updatedAt: new Date() } });
 	await dropFilesOfDeleted({ conversationId: convId });
-	await prisma.conversation.update({ where: { id: convId }, data: { inviteToken: null, photo: null } });
+	await prisma.conversation.update({ where: { id: convId }, data: { inviteToken: null, photo: null, username: null } });
 	await removePictures(GROUP_PHOTO_DIR, photoPrefixOf(convId));
 	invalidateConversation(convId);
 }
@@ -257,13 +305,29 @@ const ROLE_ORDER: Record<GroupRole, number> = { owner: 0, admin: 1, member: 2, s
 const CHANNEL_LIST_MAX = 200;
 
 /**
+ * People who left the group and whose messages `viewerId` can still see
+ * there: their names are needed on those messages (and nothing else of them
+ * is shown: they are not in it anymore).
+ */
+async function formerWriters(convId: number, viewerId: number): Promise<Set<number>> {
+	const me = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: convId, userId: viewerId } }, select: { visibleFromId: true } });
+	const rows = await prisma.$queryRaw<{ senderId: number }[]>`
+		SELECT DISTINCT m."senderId" FROM "Message" m
+		JOIN "ConversationMember" k ON k."conversationId" = m."conversationId" AND k."userId" = m."senderId"
+		WHERE m."conversationId" = ${convId} AND NOT m."isDeleted" AND m."id" >= ${me?.visibleFromId ?? 0} AND k."leftAt" IS NOT NULL`;
+	return new Set(rows.map((r) => r.senderId));
+}
+
+/**
  * The group's info page as `viewerId` sees it: everyone in it (privacy
- * applied), roles, the link if they may invite. A channel's: its owner and
- * admins; its latest subscribers only to someone who manages them.
+ * applied), roles, the link if they may invite; of those who left, only the
+ * names of the ones whose messages they still see. A channel's: its owner
+ * and admins; its latest subscribers only to someone who manages them.
  */
 export async function groupInfo(g: Placed, viewerId: number): Promise<GroupInfo> {
 	const convId = g.group.id;
 	const select = { userId: true, role: true, rights: true, joinedAt: true, leftAt: true, user: { select: CONTACT_USER_SELECT } } as const;
+	const former = g.channel ? new Set<number>() : await formerWriters(convId, viewerId);
 	const rows = g.channel
 		? [
 				...(await prisma.conversationMember.findMany({ where: { conversationId: convId, leftAt: null, role: { in: ["owner", "admin"] } }, orderBy: [{ joinedAt: "asc" }, { id: "asc" }], select })),
@@ -271,7 +335,11 @@ export async function groupInfo(g: Placed, viewerId: number): Promise<GroupInfo>
 					? await prisma.conversationMember.findMany({ where: { conversationId: convId, leftAt: null, role: { notIn: ["owner", "admin"] } }, orderBy: [{ joinedAt: "desc" }, { id: "desc" }], take: CHANNEL_LIST_MAX, select })
 					: []),
 			]
-		: await prisma.conversationMember.findMany({ where: { conversationId: convId }, orderBy: [{ joinedAt: "asc" }, { id: "asc" }], select });
+		: await prisma.conversationMember.findMany({
+				where: { conversationId: convId, OR: [{ leftAt: null }, { userId: { in: [...former] } }] },
+				orderBy: [{ joinedAt: "asc" }, { id: "asc" }],
+				select,
+			});
 	const ids = rows.map((r) => r.userId);
 	const [rel, names] = await Promise.all([
 		relationsFor(viewerId, ids),
@@ -279,8 +347,12 @@ export async function groupInfo(g: Placed, viewerId: number): Promise<GroupInfo>
 	]);
 	const members: GroupMember[] = rows.map((r) => {
 		const seen = applyPrivacy(r.user, r.userId === viewerId ? { hasViewer: true, blockedViewer: false } : rel.get(r.userId));
+		// someone who left: their name only
+		const person = r.leftAt
+			? { id: r.userId, name: r.user.name, username: "", bio: null, profilePics: [], isOnline: false, lastSeen: null, email: null, isDeleted: r.user.isDeleted }
+			: { ...seen, lastSeen: isoOrNull(seen.lastSeen) };
 		return {
-			person: { ...seen, lastSeen: isoOrNull(seen.lastSeen) },
+			person,
 			role: r.leftAt ? "member" : roleOf(r.role),
 			rights: r.leftAt ? [] : rightsOf(r.rights),
 			nickname: names.find((n) => n.contactId === r.userId)?.nickname ?? null,

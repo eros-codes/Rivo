@@ -15,8 +15,8 @@ import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { parse } from "../http/validate.ts";
 import { reply } from "../http/reply.ts";
-import { isMember } from "../services/caches.ts";
-import { blockedError, setPlayed } from "../services/messages.ts";
+import { chatTypeOf, isMember } from "../services/caches.ts";
+import { blockedError, mayInGroup, setPlayed } from "../services/messages.ts";
 import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import {
 	type AttachmentRow,
@@ -57,6 +57,8 @@ router.post("/", requireAuth, async (req, res) => {
 	const { conversationId, kind, mime, size, meta } = body;
 	try {
 		if (!(await isMember(conversationId, req.userId))) return void res.status(403).json({ error: "Forbidden" });
+		// a channel's files are its admins' posts (its subscribers send nothing there)
+		if ((await chatTypeOf(conversationId)) === "channel" && !(await mayInGroup(conversationId, req.userId, "post"))) return void res.status(403).json({ error: "Only the channel's admins can post here" });
 		const blocked = await blockedError(conversationId, req.userId);
 		if (blocked) return void res.status(403).json({ error: blocked });
 		const open = await prisma.attachment.count({ where: { uploaderId: req.userId, messageId: null } });

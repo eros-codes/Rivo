@@ -504,12 +504,19 @@ choice):
   `User.privacyGroups` ("everyone" | "contacts"; Settings → Privacy → "Who
   Can Add Me to Groups"). Someone who allows only contacts, and has not
   saved the adder, is refused with the reason `"privacy"`; the app says so
-  and points to the invite link.
+  and points to the invite link. Ids are only numbers, so someone who does
+  not know the adder (has not saved them, never wrote to them, is in no
+  group with them) may be put in groups and channels by one person only
+  `STRANGER_ADDS_PER_DAY` (30) times a day; past that, `"limit"`. People who
+  know them, always. Opening a new chat with someone by id comes out of the
+  action budget too.
 * **Admins have rights, one by one**, given by whoever may: `info` (name,
   photo, description, the two settings below), `messages` (delete anyone's
   messages), `members` (add and remove people, make a new invite link),
   `pin`, `admins` (make and dismiss admins, giving only rights one has
-  oneself). The owner has them all. The rules are in `shared/groups.ts`
+  oneself; another admin only when one has every right they have: an admin
+  with fewer rights never demotes, cuts or removes one with more). The owner
+  has them all. The rules are in `shared/groups.ts`
   (`can`, `mayInvite`, `mayRemove`, `mayPromote`), used by the server and
   the app alike.
 * **The seen tick** in a group: seen once **anyone** has read it (the read
@@ -532,12 +539,19 @@ choice):
   (role member, fresh in the list). What came before is not unread
   (`lastReadId` = the newest message). When the group hides its history
   (`historyVisible: false`), `visibleFromId` is the next message: pages,
-  `/changes`, pins, search, files and the unread count start there (§3).
+  `/changes`, pins, search, files and the unread count start there (§3);
+  nothing before it is forwarded, quoted, reacted to, pinned or deleted by
+  them (`mayReach`), and the live events about it (edited, deleted, pinned,
+  reactions, played) do not reach them.
 * **Leaving / removed**: `leftAt` is set; their sockets stop showing the chat
   and they get `chat:gone` (`left` | `removed` | `deleted`). An owner who
   leaves hands the group to the admin who has been in it longest, else the
-  longest member. The last one out takes it with them: its messages, files,
-  photo and link are removed.
+  longest member. A channel goes only to an admin: its owner with no admin
+  (and subscribers) is asked to make one first, or to delete it (an account
+  deleted takes such a channel along). The last one out takes it with them: its messages, files,
+  photo and link are removed (a public channel's @name too: free again, and
+  nobody finds or joins it). Out of it, one's old messages there are not
+  edited or deleted anymore.
 * **Lines about the group itself** are messages of kind `"service"` whose
   (encrypted) text is a `ServiceEvent` as JSON: created, added, removed,
   left, joined, title, photo, about. They are delivered and counted like
@@ -545,6 +559,9 @@ choice):
   pinned, forwarded or searched; only someone with the `messages` right
   deletes one.
 * **Blocks** between two people in a group change nothing in it.
+* **People who left** are on the info page only by name (no username,
+  picture or last seen), and only those whose messages the viewer still
+  sees there: the names on those messages.
 * **Clearing the history** of a group is for oneself only: one's
   `visibleFromId` moves past the newest message.
 * **Notifications**: the group's name as the title, "Ann: …" as the text;

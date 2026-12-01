@@ -129,7 +129,7 @@ test("forgot password: the emailed link, the token leaves the address bar, the n
 	const [ann] = await people("Ann");
 	const { page } = await open(browser, ann!);
 	// signing out first, from the menu
-	await page.hover(".settings-list");
+	await page.hover(".settings-list:not(.add-list)");
 	await page.click(".logout-section");
 	await page.waitForURL("**/auth/**");
 

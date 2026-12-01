@@ -121,10 +121,9 @@ function Spoiler({ children }: { children: ReactNode }) {
 	);
 }
 
-/** One run of formatted text: monospace as it is; otherwise its links, in bold / italic / struck through / a spoiler. */
+/** One run of formatted text: its links (none in monospace), in bold / italic / struck through / a spoiler. */
 function Run({ run, plain }: { run: FormatRun; plain: boolean }) {
-	if (run.code) return <code className="message-code">{run.text}</code>;
-	let out: ReactNode = <Linked text={run.text} plain={plain} />;
+	let out: ReactNode = run.code ? <code className="message-code">{run.text}</code> : <Linked text={run.text} plain={plain} />;
 	if (run.bold) out = <strong>{out}</strong>;
 	if (run.italic) out = <em>{out}</em>;
 	if (run.strike) out = <s>{out}</s>;

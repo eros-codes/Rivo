@@ -14,8 +14,8 @@ test("a group: made from the menu, everyone writes in it with their name, its in
 	const B = await open(browser, ben!);
 	const C = await open(browser, cara!);
 
-	// Ann: menu → New Group, a name, Ben and Cara
-	await A.page.hover(".settings-list");
+	// Ann: the "add" menu → New Group, a name, Ben and Cara
+	await A.page.hover(".add-list");
 	if (SHOTS) {
 		await A.page.waitForTimeout(400);
 		await A.page.screenshot({ path: `${SHOTS}/menu.png` });
@@ -51,36 +51,65 @@ test("a group: made from the menu, everyone writes in it with their name, its in
 	await seen.locator(".add-contact-cancel").click();
 
 	// "@" suggests the group's people; Enter puts the username in
-	await B.page.locator("textarea.message-input").click();
+	await B.page.locator(".message-input").click();
 	await B.page.keyboard.type("@ca");
 	const suggested = B.page.locator(".mention-suggestion.active");
 	await expect(suggested).toContainText("Cara");
 	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/mention.png` });
 	await B.page.keyboard.press("Enter");
-	await expect(B.page.locator("textarea.message-input")).toHaveValue(`@${cara!.username} `);
-	await B.page.keyboard.type("**bring** __snacks__ and ||the cake||");
+	const bbox = B.page.locator(".message-input");
+	await expect(bbox).toHaveText(`@${cara!.username} `);
+	// formatting from the keyboard: shown as it will look, never as marks
+	// (bold as it is typed; italic and a spoiler on what is selected)
+	await B.page.keyboard.press("Control+b");
+	await B.page.keyboard.type("bring");
+	await B.page.keyboard.press("Control+b");
+	await B.page.keyboard.type(" snacks");
+	for (let i = 0; i < 6; i++) await B.page.keyboard.press("Shift+ArrowLeft");
+	await B.page.keyboard.press("Control+i");
+	await B.page.keyboard.press("End");
+	await B.page.keyboard.press("Control+i");
+	// (what someone types as marks stays as typed)
+	await B.page.keyboard.type(" **not bold** the cake");
+	for (let i = 0; i < 8; i++) await B.page.keyboard.press("Shift+ArrowLeft");
+	await B.page.keyboard.press("Control+Shift+p");
+	await expect(bbox.locator("strong, b")).toHaveText("bring");
+	await expect(bbox.locator("em, i")).toHaveText("snacks");
+	await expect(bbox.locator(".rich-spoiler")).toHaveText("the cake");
+	await expect(bbox).toHaveText(`@${cara!.username} bring snacks **not bold** the cake`);
+	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/composer-formatting.png` });
 	await B.page.keyboard.press("Enter");
 	const formatted = A.page.locator(".chat-message.incoming", { hasText: "bring" });
 	await expect(formatted.locator("strong")).toHaveText("bring");
 	await expect(formatted.locator("em")).toHaveText("snacks");
+	await expect(formatted).toContainText("**not bold**");
 	await expect(formatted.locator(".message-mention")).toHaveText(`@${cara!.username}`);
+	// in one's own message too (the orange bubble), the @username is seen
+	const mine = B.page.locator(".chat-message.outgoing", { hasText: "bring" }).locator(".message-mention");
+	await expect(mine).toBeVisible();
+	expect(await mine.evaluate((e) => getComputedStyle(e).color)).toBe(await mine.evaluate((e) => getComputedStyle(e.closest(".chat-message-text")!).color));
+	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/mention-sent.png` });
 	const spoiler = formatted.locator(".message-spoiler");
 	await expect(spoiler).not.toHaveClass(/shown/);
 	await spoiler.click();
 	await expect(spoiler).toHaveClass(/shown/);
 	await expect(A.page.locator(".active-chat", { hasText: "Hikers" })).toContainText("Ben: @");
-	await expect(A.page.locator(".active-chat", { hasText: "Hikers" })).not.toContainText("**");
+	await expect(A.page.locator(".active-chat", { hasText: "Hikers" })).not.toContainText("the cake");
 
 	// selected text: the bar above the box makes it italic (and Ctrl+B bold)
-	const box = A.page.locator("textarea.message-input");
+	const box = A.page.locator(".message-input");
 	await box.fill("see you there");
 	await box.press("Shift+Home");
 	await expect(A.page.locator(".format-bar")).toBeVisible();
-	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/format-bar.png` });
 	await A.page.locator(".format-italic").click();
-	await expect(box).toHaveValue("__see you there__");
+	await expect(box.locator("em")).toHaveText("see you there");
 	await box.press("Control+b");
-	await expect(box).toHaveValue("__**see you there**__");
+	await expect(box.locator("strong")).toHaveText("see you there");
+	await expect(box).toHaveText("see you there");
+	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/format-bar.png` });
+	// again: not italic any more
+	await A.page.locator(".format-italic").click();
+	await expect(box.locator("em")).toHaveCount(0);
 	await box.fill("");
 	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/group-chat.png` });
 
@@ -134,7 +163,7 @@ test("Who can add me to groups: contacts only; the refused person is named", asy
 	await say(eve!, r.data.conversationId, "hi Fay");
 	expect((await fay!.patch<"PATCH /api/users/me">("/api/users/me", { privacyGroups: "contacts" })).data.privacyGroups).toBe("contacts");
 	const E = await open(browser, eve!);
-	await E.page.hover(".settings-list");
+	await E.page.hover(".add-list");
 	await E.page.click(".new-group-section");
 	const dialog = E.page.locator("dialog.group-dialog[open]");
 	await dialog.locator("#new-group-name").fill("Book club");

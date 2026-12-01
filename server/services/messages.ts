@@ -19,7 +19,7 @@ import { log } from "../utils/logger.ts";
 import { iso } from "../utils/wire.ts";
 import type { Deleted, Edited, Forwarded, MessageKind, Pinned, Reacted, Seen, ServiceEvent } from "../../shared/api.ts";
 import { can } from "../../shared/groups.ts";
-import { plainText } from "../../shared/format.ts";
+import { plainText, stripMarks, tidyFormatted } from "../../shared/format.ts";
 import type { AdminRight, GroupRole } from "../../shared/schemas/groups.ts";
 import { codeOf, messageOf } from "../utils/errors.ts";
 
@@ -97,7 +97,9 @@ const INVALID_ATTACHMENT = "Invalid attachment";
 const NOT_FORWARDABLE = "This message can't be forwarded";
 
 function cleanText(v: unknown): string | null {
-	return typeof v === "string" && v.trim() ? v.trim().slice(0, MAX_LEN) : null;
+	// (a stored text: already short enough, its marks counted too)
+	const t = typeof v === "string" ? tidyFormatted(v.slice(0, MAX_LEN * 4)) : "";
+	return t || null;
 }
 
 // Someone who took the chat off their list (removed the sender) gets it back
@@ -259,8 +261,8 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 			if (files.length === 0 || files.some((f) => f.status !== "ready")) return { error: NOT_FORWARDABLE };
 			copyFrom = files;
 			kind = src.kind as MessageKind;
-		} else if (!body.text.trim()) return { error: NOT_FORWARDABLE };
-		text = body.text.trim().slice(0, MAX_LEN);
+		} else if (!stripMarks(body.text).trim()) return { error: NOT_FORWARDABLE };
+		text = cleanText(body.text) ?? "";
 		// a forward of a forward still names the original author
 		// (a channel's post: the channel)
 		forwardedFrom = (src.forwardedFrom || (src.conversation.type === "channel" ? src.conversation.title : src.sender?.name) || "Unknown").slice(0, 100);
@@ -427,7 +429,7 @@ function notifyRecipients(actor: Actor, p: Prepared, message: Message): void {
 		const locked = isCapsuleLocked(message);
 		const pushed = new Set<number>();
 		// in a group, someone who muted it still hears about a mention of them or a reply to them
-		const mentioned = (r: Recipient) => !!group && !p.channel && !locked && (p.replyToSenderId === r.ownerId || new RegExp(`(^|[^A-Za-z0-9_])@${r.username}(?![A-Za-z0-9_])`, "i").test(p.text));
+		const mentioned = (r: Recipient) => !!group && !p.channel && !locked && (p.replyToSenderId === r.ownerId || new RegExp(`(^|[^A-Za-z0-9_])@${r.username}(?![A-Za-z0-9_])`, "i").test(stripMarks(p.text)));
 		for (const r of p.recipientRows) {
 			const uid = r.ownerId;
 			if (pushed.has(uid) || (r.isMuted && !mentioned(r)) || hasVisibleSocket(uid)) continue;

@@ -84,7 +84,8 @@ test("adding a contact: an unknown username is said; someone already in the list
 	const [ann, cy] = await people("Ann", "Cyrus");
 	await connect(ann!, cy!);
 	const { page } = await open(browser, ann!);
-	await page.click(".add-friends");
+	await page.hover(".add-list");
+	await page.click(".add-contact-section");
 	await page.fill("#add-contact-username", "nobody_here_123");
 	await page.click(".add-contact-submit");
 	await expect(page.locator(".add-contact-error", { hasText: "No one" })).toBeVisible();
@@ -162,7 +163,7 @@ test("search finds a message and jumps to it; an active chat dragged with the mo
 test("one's profile: a bio and a new picture (cropped, uploaded, made a JPEG) are saved", async ({ browser }) => {
 	const [ann] = await people("Ann");
 	const { page, errors } = await open(browser, ann!);
-	await page.hover(".settings-list");
+	await page.hover(".settings-list:not(.add-list)");
 	await page.click(".edit-section");
 	await page.locator("dialog.edit-profile-dialog[open]").waitFor();
 	await page.fill("#edit-bio-input", "Hello, I build Rivo");

@@ -1,12 +1,10 @@
-// Formatting inside a message's text, written as it is typed (the way
-// Telegram reads it): **bold**, __italic__, ~~strikethrough~~, `monospace`
-// and ||spoiler||. The text is stored as typed; the app draws it, and
-// previews and notifications show it without the marks.
-//
-// A mark only counts where it can: it opens before a word (at the start or
-// after a space or punctuation) and closes after one, and only when its pair
-// comes later — so an address like https://x.io/a__b__c or a username with
-// "__" in it stays as it is, and a lone "**" is just two asterisks.
+// Formatting inside a message's text: bold, italic, strikethrough, monospace
+// and spoiler. The message box shows it as it will look (never any marks);
+// the text carries it as invisible characters from Unicode's private-use
+// area, one to turn a style on and one to turn it off — characters nobody
+// types, so nothing anyone writes (an address with "__", a "**", a "|") is
+// ever read as formatting, and nothing needs escaping. Previews, quotes,
+// notifications and the server's search read the text without them.
 
 export interface FormatRun {
 	text: string;
@@ -14,89 +12,40 @@ export interface FormatRun {
 	italic: boolean;
 	strike: boolean;
 	spoiler: boolean;
-	/** monospace: nothing inside it is read (no links, no other marks) */
+	/** monospace (no links read inside it) */
 	code: boolean;
 }
 
-type Style = "bold" | "italic" | "strike" | "spoiler";
-const MARKS: [string, Style][] = [
-	["**", "bold"],
-	["__", "italic"],
-	["~~", "strike"],
-	["||", "spoiler"],
-];
+export type FormatStyle = "bold" | "italic" | "strike" | "spoiler" | "code";
+export const FORMAT_STYLES: readonly FormatStyle[] = ["bold", "italic", "strike", "spoiler", "code"];
 
-const WORD = /[\p{L}\p{N}_]/u;
-const isWord = (ch: string | undefined) => !!ch && WORD.test(ch);
-const isSpace = (ch: string | undefined) => !ch || /\s/.test(ch);
+// U+E101… turns a style on, U+E201… turns it off (in the order of FORMAT_STYLES)
+const ON = 0xe101;
+const OFF = 0xe201;
+const MARK_RE = /[--]/;
+const MARKS_RE = /[--]/g;
 
-/** Where the closing `mark` of one opened at `from` is (it must follow something, and end a word), or -1. */
-function closing(text: string, mark: string, from: number): number {
-	let j = text.indexOf(mark, from);
-	while (j >= 0) {
-		const inside = text.slice(from, j);
-		const after = text[j + mark.length];
-		if (inside.trim() && !isSpace(text[j - 1]) && !isWord(after) && !inside.includes("\n\n")) return j;
-		j = text.indexOf(mark, j + 1);
-	}
-	return -1;
-}
-
-/** The text in runs of one style each (plain text is one run with no style). */
+/** The text in runs of one style set each (plain text is one run with no style). */
 export function formatRuns(text: string): FormatRun[] {
 	const runs: FormatRun[] = [];
-	const on: Record<Style, boolean> = { bold: false, italic: false, strike: false, spoiler: false };
-	/** where each open mark closes */
-	const ends: Partial<Record<Style, number>> = {};
+	const on: Record<FormatStyle, boolean> = { bold: false, italic: false, strike: false, spoiler: false, code: false };
 	let cur = "";
-	const flush = (code = false, t = cur) => {
-		if (!t) return;
+	const flush = () => {
+		if (!cur) return;
 		const last = runs[runs.length - 1];
-		const same = last && !code && !last.code && last.bold === on.bold && last.italic === on.italic && last.strike === on.strike && last.spoiler === on.spoiler;
-		if (same) last.text += t;
-		else runs.push({ text: t, ...on, code });
-		if (!code) cur = "";
+		if (last && FORMAT_STYLES.every((s) => last[s] === on[s])) last.text += cur;
+		else runs.push({ text: cur, ...on });
+		cur = "";
 	};
-	let i = 0;
-	while (i < text.length) {
-		// a mark that closes here
-		const closes = MARKS.find(([m, s]) => on[s] && ends[s] === i && text.startsWith(m, i));
-		if (closes) {
+	for (const ch of text) {
+		const c = ch.codePointAt(0)!;
+		if (c >= ON && c < ON + FORMAT_STYLES.length) {
 			flush();
-			on[closes[1]] = false;
-			delete ends[closes[1]];
-			i += closes[0].length;
-			continue;
-		}
-		const before = text[i - 1];
-		const opensHere = !isWord(before) || i === 0;
-		// `monospace`: up to the next backtick on the same line, read as it is
-		if (text[i] === "`" && opensHere) {
-			const j = text.indexOf("`", i + 1);
-			if (j > i + 1 && !text.slice(i + 1, j).includes("\n") && !isWord(text[j + 1])) {
-				flush();
-				flush(true, text.slice(i + 1, j));
-				i = j + 1;
-				continue;
-			}
-		}
-		if (opensHere) {
-			const opens = MARKS.find(([m, s]) => !on[s] && text.startsWith(m, i) && !isSpace(text[i + m.length]));
-			if (opens) {
-				const j = closing(text, opens[0], i + opens[0].length);
-				// (it must close before any mark opened earlier does: no crossing)
-				const limit = Math.min(...Object.values(ends).filter((v): v is number => v !== undefined), Infinity);
-				if (j > 0 && j + opens[0].length <= limit) {
-					flush();
-					on[opens[1]] = true;
-					ends[opens[1]] = j;
-					i += opens[0].length;
-					continue;
-				}
-			}
-		}
-		cur += text[i];
-		i++;
+			on[FORMAT_STYLES[c - ON]!] = true;
+		} else if (c >= OFF && c < OFF + FORMAT_STYLES.length) {
+			flush();
+			on[FORMAT_STYLES[c - OFF]!] = false;
+		} else cur += ch;
 	}
 	flush();
 	return runs;
@@ -104,17 +53,122 @@ export function formatRuns(text: string): FormatRun[] {
 
 /** Whether the text has any formatting at all (most messages do not: they are drawn as they are). */
 export function hasFormatting(text: string): boolean {
-	return /\*\*|__|~~|\|\||`/.test(text) && formatRuns(text).some((r) => r.bold || r.italic || r.strike || r.spoiler || r.code);
+	return MARK_RE.test(text);
 }
 
-/** The text without its marks (previews, notifications, a quote). A spoiler stays hidden. */
+/** The text without its formatting (previews, notifications, a quote, search, copy). A spoiler stays hidden unless asked. */
 export function plainText(text: string, { hideSpoilers = true }: { hideSpoilers?: boolean } = {}): string {
-	if (!/\*\*|__|~~|\|\||`/.test(text)) return text;
+	if (!MARK_RE.test(text)) return text;
+	if (!hideSpoilers) return text.replace(MARKS_RE, "");
 	return formatRuns(text)
-		.map((r) => (r.spoiler && hideSpoilers ? "▒".repeat(Math.min(8, Math.max(3, r.text.length))) : r.text))
+		.map((r) => (r.spoiler ? "▒".repeat(Math.min(8, Math.max(3, [...r.text].length))) : r.text))
 		.join("");
 }
 
-/** The marks for each style (what the message box wraps a selection in). */
-export const MARK_OF = { bold: "**", italic: "__", strike: "~~", spoiler: "||", code: "`" } as const;
-export type FormatStyle = keyof typeof MARK_OF;
+/** Takes away anything that would be read as formatting (what someone pastes or types). */
+export const stripMarks = (text: string): string => text.replace(MARKS_RE, "");
+
+/** Writes runs as a message's text (what formatRuns reads back). */
+export function toFormatted(runs: readonly FormatRun[]): string {
+	let out = "";
+	const on: Record<FormatStyle, boolean> = { bold: false, italic: false, strike: false, spoiler: false, code: false };
+	for (const r of runs) {
+		const text = stripMarks(r.text);
+		if (!text) continue;
+		FORMAT_STYLES.forEach((s, k) => {
+			if (on[s] && !r[s]) out += String.fromCodePoint(OFF + k);
+		});
+		FORMAT_STYLES.forEach((s, k) => {
+			if (!on[s] && r[s]) out += String.fromCodePoint(ON + k);
+		});
+		for (const s of FORMAT_STYLES) on[s] = r[s];
+		out += text;
+	}
+	FORMAT_STYLES.forEach((s, k) => {
+		if (on[s]) out += String.fromCodePoint(OFF + k);
+	});
+	return out;
+}
+
+/** How long the text is as it is shown (its formatting not counted). */
+export const plainLength = (text: string): number => stripMarks(text).length;
+
+/**
+ * Replaces what is shown between `start` and `end` (offsets in the plain
+ * text, as UTF-16 units) with `insert`, which takes the style of what is
+ * right before it (as typing does).
+ */
+export function spliceFormatted(text: string, start: number, end: number, insert: string): string {
+	const runs = formatRuns(text);
+	const out: FormatRun[] = [];
+	let at = 0;
+	let placed = false;
+	const plain: FormatRun = { text: "", bold: false, italic: false, strike: false, spoiler: false, code: false };
+	let before: FormatRun = plain;
+	const add = (r: FormatRun, t: string) => {
+		if (t) out.push({ ...r, text: t });
+	};
+	for (const r of runs) {
+		const a = at;
+		const b = at + r.text.length;
+		at = b;
+		// the part of this run before `start`, and after `end`
+		add(r, r.text.slice(0, Math.max(0, Math.min(r.text.length, start - a))));
+		if (!placed && b >= start) {
+			if (start > a) before = r;
+			add(before, stripMarks(insert));
+			placed = true;
+		}
+		if (start > a) before = r;
+		add(r, r.text.slice(Math.max(0, Math.min(r.text.length, end - a))));
+	}
+	if (!placed) add(before, stripMarks(insert));
+	return toFormatted(out);
+}
+
+/**
+ * A message's text as it is kept: whitespace at its ends taken away, its
+ * marks in order (any left open are closed, empty styles dropped). What
+ * the server stores, whatever a client sent.
+ */
+export function tidyFormatted(text: string): string {
+	if (!MARK_RE.test(text)) return text.trim();
+	const runs = formatRuns(text);
+	while (runs.length && !runs[0]!.text.trimStart()) runs.shift();
+	while (runs.length && !runs[runs.length - 1]!.text.trimEnd()) runs.pop();
+	if (runs.length) {
+		runs[0] = { ...runs[0]!, text: runs[0]!.text.trimStart() };
+		const k = runs.length - 1;
+		runs[k] = { ...runs[k]!, text: runs[k]!.text.trimEnd() };
+	}
+	return toFormatted(runs);
+}
+
+/**
+ * Gives what is shown between `start` and `end` (offsets in the plain text)
+ * a style — or takes it away, when all of it has it already. Spaces at the
+ * edges of the part stay as they were.
+ */
+export function toggleFormatted(text: string, start: number, end: number, style: FormatStyle): string {
+	const plain = stripMarks(text);
+	while (start < end && /\s/.test(plain[start]!)) start++;
+	while (end > start && /\s/.test(plain[end - 1]!)) end--;
+	if (start >= end) return text;
+	// the runs, cut where the part starts and ends
+	const runs: FormatRun[] = [];
+	let at = 0;
+	for (const r of formatRuns(text)) {
+		const a = at;
+		at += r.text.length;
+		for (const [from, to] of [
+			[a, Math.min(Math.max(start, a), at)],
+			[Math.min(Math.max(start, a), at), Math.min(Math.max(end, a), at)],
+			[Math.min(Math.max(end, a), at), at],
+		] as const) {
+			if (to > from) runs.push({ ...r, text: r.text.slice(from - a, to - a), ...(from >= start && to <= end ? { inside: true } : {}) });
+		}
+	}
+	const inside = runs.filter((r) => "inside" in r);
+	const on = !inside.every((r) => r[style]);
+	return toFormatted(runs.map((r) => ("inside" in r ? { ...r, [style]: on } : r)));
+}

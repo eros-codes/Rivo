@@ -9,7 +9,7 @@ const FACE = fileURLToPath(new URL("./fixtures/face.png", import.meta.url));
 test("a toast shows above an open dialog; Escape in the cropper closes only the cropper", async ({ browser }) => {
 	const [ann, ben] = await people("Ann", "Ben");
 	const { page } = await open(browser, ann!);
-	await page.hover(".settings-list");
+	await page.hover(".settings-list:not(.add-list)");
 	await page.click(".edit-section");
 	await page.locator("dialog.edit-profile-dialog[open]").waitFor();
 

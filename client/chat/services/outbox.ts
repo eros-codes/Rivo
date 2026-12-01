@@ -14,6 +14,7 @@ import { serverNow } from "./clock";
 import * as realtime from "./realtime";
 import { stopTyping } from "./typing";
 import { MESSAGE_MAX_LENGTH } from "../../../shared/limits.ts";
+import { plainLength, tidyFormatted } from "../../../shared/format.ts";
 import { ALBUM_KINDS, ALBUM_MAX } from "../../../shared/media.ts";
 import { attachmentsApi } from "../../shared/api/endpoints";
 import { adoptPicture, adoptSound, type LocalFile, upload, UploadRefused, type UploadHandle } from "./media";
@@ -346,8 +347,8 @@ const pendingFile = (f: LocalFile): PendingFile => ({
  */
 export function sendFiles(convId: number, files: LocalFile[], caption: string, opts: SendOptions = {}): boolean {
 	if (files.length === 0) return false;
-	const text = caption.trim();
-	if (text.length > MAX_LENGTH) {
+	const text = tidyFormatted(caption);
+	if (plainLength(text) > MAX_LENGTH) {
 		showToast(`A caption can be at most ${MAX_LENGTH} characters.`, { icon: "error" });
 		return false;
 	}
@@ -401,9 +402,9 @@ export interface SendOptions {
 
 /** Puts a message in the outbox and starts sending. */
 export function sendText(convId: number, rawText: string, opts: SendOptions = {}): boolean {
-	const text = rawText.trim();
+	const text = tidyFormatted(rawText);
 	if (!text) return false;
-	if (text.length > MAX_LENGTH) {
+	if (plainLength(text) > MAX_LENGTH) {
 		showToast(`Messages can be at most ${MAX_LENGTH} characters.`, { icon: "error" });
 		return false;
 	}
@@ -460,12 +461,12 @@ export function forwardTo(convId: number, items: ForwardSource[], extraText = ""
 	});
 	outbox.set((s) => ({ ...s, ...added }));
 	unarchive(convId);
-	if (extraText.trim()) {
+	if (tidyFormatted(extraText)) {
 		// written after the forwarded ones
 		const p: Pending = {
 			clientId: randomId(),
 			conversationId: convId,
-			text: extraText.trim().slice(0, MAX_LENGTH),
+			text: tidyFormatted(extraText),
 			createdAt: stamp(items.length),
 			replyTo: null,
 			forwardedFrom: null,

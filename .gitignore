@@ -73,8 +73,9 @@ tmp_migs.sql
 .vault/
 secrets.json
 
-# Uploaded profile pictures (the folder is created on the first upload)
+# Uploaded profile pictures and group / channel photos (each folder is created on its first upload)
 /public/assets/images/user-profiles/*
+/public/assets/images/group-photos/*
 
 # Pictures for the test data (npm run db:seed): yours, not the repo's
 /prisma/seed/avatars/*

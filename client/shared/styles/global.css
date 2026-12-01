@@ -13,6 +13,21 @@
 	font-style: normal;
 	font-display: swap;
 }
+/* (italic and bold italic: __formatting__ in messages, drawn in the real italic, not a slanted copy) */
+@font-face {
+	font-family: "Poppins";
+	src: url("/assets/fonts/Poppins/Poppins-Italic.ttf") format("truetype");
+	font-weight: 400;
+	font-style: italic;
+	font-display: swap;
+}
+@font-face {
+	font-family: "Poppins";
+	src: url("/assets/fonts/Poppins/Poppins-BoldItalic.ttf") format("truetype");
+	font-weight: 700;
+	font-style: italic;
+	font-display: swap;
+}
 @font-face {
 	font-family: "Vazirmatn";
 	src: url("/assets/fonts/Vazirmatn/Vazirmatn-VariableFont_wght.ttf")

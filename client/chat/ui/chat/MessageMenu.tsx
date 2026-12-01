@@ -10,6 +10,7 @@ import { saveFileWithToast } from "../../services/media";
 import { displayName, isChannel, isDeletedAccount, isGroup } from "../../state/contactModel";
 import { memberName } from "../../state/groupModel";
 import { can } from "../../../../shared/groups.ts";
+import { plainText } from "../../../../shared/format.ts";
 import { ui } from "../../state/stores";
 
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
@@ -181,7 +182,7 @@ export function MessageMenu({
 				openDialog("forward");
 			}),
 		});
-		if (message.text) items.push({ key: "copy", label: "Copy", icon: <Icons.Copy />, onClick: run(() => void copyText(message.text ?? "")) });
+		if (message.text) items.push({ key: "copy", label: "Copy", icon: <Icons.Copy />, onClick: run(() => void copyText(plainText(message.text ?? "", { hideSpoilers: false }))) });
 		// a one-time file is only opened (and only by tapping it)
 		if (file && !message.isOneTime) {
 			const all = message.attachments.length > 1 ? message.attachments : [file];

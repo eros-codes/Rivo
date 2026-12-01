@@ -23,7 +23,7 @@ test("on a phone the panels are pages: settings, a profile over its chat, edit p
 	await say(ben!, ab, "hi there");
 	const { page, errors } = await open(browser, ann!, PHONE);
 
-	await page.locator(".settings-list").tap();
+	await page.locator(".settings-list:not(.add-list)").tap();
 	await page.locator(".settings-section").tap();
 	await expect(page.locator(".settings-panel")).toBeVisible();
 	await page.locator("#settings-accent-row").tap();
@@ -39,13 +39,13 @@ test("on a phone the panels are pages: settings, a profile over its chat, edit p
 	await expect(page.locator(".contact-profile-details")).toHaveCount(0);
 	await expect(page.locator(".chat-part"), "the chat is still open under it").toHaveCount(1);
 
-	await page.locator("textarea.message-input").tap();
+	await page.locator(".message-input").tap();
 	await page.keyboard.type("Hi from the phone");
 	await page.locator("button.send-btn").tap();
 	await expect(bubble(page, "Hi from the phone")).toBeVisible();
 
 	await page.goBack();
-	await page.locator(".settings-list").tap();
+	await page.locator(".settings-list:not(.add-list)").tap();
 	await page.locator(".edit-section").tap();
 	await expect(page.locator(".edit-profile-panel")).toBeVisible();
 	await page.goBack();

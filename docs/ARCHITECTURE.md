@@ -13,6 +13,7 @@ If you just want to get the project running, start with the "Install and update"
 # 1) Unzip into a new folder, then copy these over from the previous project:
 #    - the .env file
 #    - the public/assets/images/user-profiles folder  (uploaded profile pictures)
+#    - the public/assets/images/group-photos folder  (groups' and channels' photos)
 # 2) Install dependencies (npm install, not npm ci: the dependencies have changed and
 #    package-lock.json gets updated right here with the new versions)
 #    (it also builds the database client from prisma/schema.prisma: server/generated/prisma)
@@ -356,15 +357,21 @@ message is created and the existing message is returned — or, if it was delete
 
 ### Formatting and @-suggestions in the text
 
-A message's text is stored as typed; marks in it are read when it is drawn
-(`shared/format.ts`): `**bold**`, `__italic__`,
-`~~strikethrough~~`, `` `monospace` `` and `||spoiler||` (hidden under a
-shimmer until tapped). A mark counts only before and after a word and when
-its pair follows, so an address or a username with `__` in it stays as it is,
-and nothing inside monospace is read. Previews, quotes and notifications show
-the text without its marks, a spoiler as `▒▒▒`. In the message box, selected
-text gets a bar above it (B, I, S, </>, ▒) and the keys Ctrl/⌘ + B, I,
-Shift+X, E, Shift+P; pressing one again on marked text takes the marks off.
+Bold, italic, strikethrough, monospace and spoiler (hidden under a shimmer
+until tapped) are never shown as marks: the message box
+(`client/chat/ui/chat/RichInput.tsx`, an editable element instead of a
+textarea) shows the text as it will look, and the text carries the styles as
+invisible characters from Unicode's private-use area, U+E101–E105 turning a
+style on and U+E201–E205 off (`shared/format.ts`). Nobody types those, so
+what someone writes — `**`, `__`, `|` — stays exactly as written, and nothing
+needs escaping; whatever is pasted or dropped comes in as plain text. The
+server tidies a text before keeping it (`tidyFormatted`: trimmed, open styles
+closed) and counts its length without the marks. Previews, quotes,
+notifications, the server's search and @-mentions read the text without them
+(`plainText`, a spoiler as `▒▒▒`); Copy copies it as shown. In the message
+box, selected text gets a bar above it (B, I, S, </>, ▒) and the keys Ctrl/⌘ +
+B, I, Shift+X, E, Shift+P; again on text that has the style takes it off.
+With nothing selected, B, I and S apply to what is typed next.
 In a group, typing `@` suggests its people (by username or a word of their
 name; ↑ ↓ to choose, Enter or Tab to put it in, Escape to close).
 
@@ -1164,7 +1171,8 @@ performs the same graceful shutdown when it gets a `"shutdown"` message over the
 npm run db:backup     # = scripts/backup-db.sh
 ```
 
-- A compressed `pg_dump` in `backups/rivo-<date>.dump` + profile pictures in `…-avatars.tar.gz`.
+- A compressed `pg_dump` in `backups/rivo-<date>.dump` + profile pictures in `…-avatars.tar.gz`
+  and groups' / channels' photos in `…-group-photos.tar.gz`.
 - Each backup is read once right away (`pg_restore --list`) so that a corrupt file is caught
   then, not on the day of disaster. It is readable only by the same system user. Backups older than 14 days
   (`BACKUP_KEEP_DAYS`) are deleted. Folder: `BACKUP_DIR`.

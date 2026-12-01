@@ -160,7 +160,7 @@ export async function jumpsTo(page: Page, text: string, jump: () => Promise<void
 }
 
 export async function send(page: Page, text: string): Promise<void> {
-	await page.fill("textarea.message-input", text);
+	await page.fill(".message-input", text);
 	await page.keyboard.press("Enter");
 }
 
@@ -172,7 +172,7 @@ export async function act(page: Page, text: string, action: string): Promise<voi
 
 /** Settings, from the sidebar's menu (a computer). */
 export async function openSettings(page: Page): Promise<void> {
-	await page.hover(".settings-list");
+	await page.hover(".settings-list:not(.add-list)");
 	await page.click(".settings-section");
 	await page.locator("dialog.settings-dialog[open]").waitFor();
 }

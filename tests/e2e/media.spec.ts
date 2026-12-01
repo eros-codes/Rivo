@@ -27,8 +27,8 @@ test("a photo with a caption and a file: uploaded, shown on the other side, save
 	await A.page.locator(".attach-menu").waitFor();
 	await A.page.locator("input[type=file][accept^='image']").setInputFiles({ name: "IMG_0001.jpg", mimeType: "image/jpeg", buffer: await cameraPhoto() });
 	await expect(A.page.locator(".attach-item.photo img")).toBeVisible();
-	await expect(A.page.locator("textarea.message-input")).toHaveAttribute("placeholder", "Add a caption...");
-	await A.page.fill("textarea.message-input", "the lake");
+	await expect(A.page.locator(".message-input")).toHaveAttribute("data-placeholder", "Add a caption...");
+	await A.page.fill(".message-input", "the lake");
 	await A.page.locator("button.send-btn").click();
 	await expect(A.page.locator(".attach-tray")).toHaveCount(0);
 
@@ -157,7 +157,7 @@ test("a video: its poster and length taken on the device, shown with them on the
 	await A.page.locator("input[type=file][accept*='video']").setInputFiles({ name: "clip.webm", mimeType: "video/webm", buffer: clip });
 	await expect(A.page.locator(".attach-item.photo img")).toBeVisible();
 	await expect(A.page.locator(".attach-item .attach-video")).toBeVisible();
-	await A.page.fill("textarea.message-input", "watch this");
+	await A.page.fill(".message-input", "watch this");
 	await A.page.locator("button.send-btn").click();
 
 	const video = B.page.locator(".chat-message", { hasText: "watch this" }).locator(".msg-video");
@@ -276,7 +276,7 @@ test("an album: photos and a video picked together go as one message in rows; op
 	}, jpeg);
 	await expect(A.page.locator(".attach-item.photo")).toHaveCount(4);
 	await expect(A.page.locator(".drop-overlay")).toHaveCount(0);
-	await A.page.fill("textarea.message-input", "our trip");
+	await A.page.fill(".message-input", "our trip");
 	await A.page.locator("button.send-btn").click();
 
 	const album = B.page.locator(".chat-message", { hasText: "our trip" }).locator(".msg-album");

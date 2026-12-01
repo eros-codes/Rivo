@@ -135,3 +135,10 @@ span.message-mention {
 	color: var(--chat-time);
 	font-size: 0.85rem;
 }
+/* on one's own (accent-colored) message the accent would vanish: the message's color, underlined */
+.outgoing .message-mention {
+	color: inherit;
+	font-weight: 700;
+	text-decoration: underline;
+	text-underline-offset: 0.15em;
+}

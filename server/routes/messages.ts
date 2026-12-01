@@ -8,6 +8,7 @@ import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { DeleteMessages, EditMessage, ForwardMessages, MessageParam, SearchMessages, SendMessage } from "../../shared/schemas/messages.ts";
 import { MESSAGE_SEARCH_MIN } from "../../shared/limits.ts";
+import { plainText } from "../../shared/format.ts";
 import { parse } from "../http/validate.ts";
 import { decryptBody, isCapsuleLocked } from "../utils/messageView.ts";
 import {
@@ -114,7 +115,8 @@ router.get("/search", requireAuth, async (req, res) => {
 				// locked capsules and other people's one-time messages stay hidden
 				if (!mine && (isCapsuleLocked(m, now) || m.isOneTime)) continue;
 				const body = decryptBody(m);
-				if (!body.ok || !body.text.toLowerCase().includes(q)) continue;
+				// (what is shown: not its formatting, nor what a spoiler hides)
+				if (!body.ok || !plainText(body.text).toLowerCase().includes(q)) continue;
 				results.push({
 					id: m.id,
 					messageId: m.id,

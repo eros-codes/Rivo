@@ -11,14 +11,14 @@ test("a one-time message and a time capsule, chosen from the send button's menu"
 	await openChat(A.page, "Ben");
 	await openChat(B.page, "Ann");
 
-	await A.page.fill("textarea.message-input", "secret once");
+	await A.page.fill(".message-input", "secret once");
 	await A.page.locator("button.send-btn").click({ button: "right" });
 	await A.page.locator(".send-trigger-popup").waitFor();
 	await A.page.locator(".onetime-trigger-btn[aria-label='One-time message']").click();
 	await A.page.locator("button.send-btn").click();
 	await expect(B.page.locator(".chat-message.onetime-message")).toBeVisible();
 
-	await A.page.fill("textarea.message-input", "open me later");
+	await A.page.fill(".message-input", "open me later");
 	await A.page.locator("button.send-btn").click({ button: "right" });
 	await A.page.locator(".onetime-trigger-btn[aria-label='Time Capsule']").click();
 	await A.page.locator(".capsule-picker-wrap[open]").waitFor();
@@ -113,9 +113,9 @@ test("blocking: the chat offers Unblock instead of the message box", async ({ br
 	await page.click("#block-contact-btn");
 	await page.keyboard.press("Escape");
 	await expect(page.locator(".unblock-action-btn")).toBeVisible();
-	await expect(page.locator("textarea.message-input")).toHaveCount(0);
+	await expect(page.locator(".message-input")).toHaveCount(0);
 	// (the screen changes at once; the server's answer comes a moment later)
 	await expect.poll(async () => (await ann!.get<"GET /api/contacts">("/api/contacts")).data.find((c) => c.conversationId === ab)?.isBlocked).toBe(true);
 	await page.click(".unblock-action-btn");
-	await expect(page.locator("textarea.message-input")).toBeVisible();
+	await expect(page.locator(".message-input")).toBeVisible();
 });

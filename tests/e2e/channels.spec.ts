@@ -20,7 +20,7 @@ test("a channel: made from the menu, posts reach subscribers who only read, foun
 	const B = await open(browser, ben!);
 	const C = await open(browser, cara!);
 
-	await A.page.hover(".settings-list");
+	await A.page.hover(".add-list");
 	await A.page.click(".new-channel-section");
 	const dialog = A.page.locator("dialog.group-dialog[open]");
 	await expect(dialog.locator(".add-contact-title")).toHaveText("New Channel");
@@ -38,7 +38,7 @@ test("a channel: made from the menu, posts reach subscribers who only read, foun
 	await expect(B.page.locator(".active-chat", { hasText: "Daily News" })).not.toContainText("Ann:");
 	await openChat(B.page, "Daily News");
 	await expect(B.page.locator(".chat-message", { hasText: "first post" }).locator(".chat-views")).toBeVisible();
-	await expect(B.page.locator("textarea.message-input")).toHaveCount(0);
+	await expect(B.page.locator(".message-input")).toHaveCount(0);
 	await B.page.locator(".channel-mute-btn").click();
 	await expect(B.page.locator(".channel-mute-btn")).toHaveText("Unmute");
 	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/channel-subscriber.png` });

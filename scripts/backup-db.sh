@@ -42,6 +42,11 @@ AVATARS="public/assets/images/user-profiles"
 if [ -d "$AVATARS" ] && [ -n "$(find "$AVATARS" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)" ]; then
 	tar -czf "$DIR/rivo-$STAMP-avatars.tar.gz" -C "$(dirname "$AVATARS")" "$(basename "$AVATARS")"
 fi
+# groups' and channels' photos
+GROUP_PHOTOS="public/assets/images/group-photos"
+if [ -d "$GROUP_PHOTOS" ] && [ -n "$(find "$GROUP_PHOTOS" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)" ]; then
+	tar -czf "$DIR/rivo-$STAMP-group-photos.tar.gz" -C "$(dirname "$GROUP_PHOTOS")" "$(basename "$GROUP_PHOTOS")"
+fi
 
 find "$DIR" -maxdepth 1 -type f -name 'rivo-*' -mtime +"$KEEP_DAYS" -delete
 

@@ -7,6 +7,7 @@ import { useEvent, usePageVisible } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
 import { dayKey, dayLabel } from "../../../shared/lib/time";
 import { Icons } from "../../../shared/ui/icons";
+import { plainText } from "../../../../shared/format.ts";
 import { copyText, react, startReply } from "../../services/actions";
 import { showToast } from "../../services/feedback";
 import { openMenu, toggleSelected } from "../../services/navigation";
@@ -548,7 +549,7 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 			},
 			onRetry: (data) => data.clientId && retry(data.clientId),
 			onDiscard: (data) => data.clientId && discard(data.clientId),
-			onCopy: (data) => data.text && void copyText(data.text),
+			onCopy: (data) => data.text && void copyText(plainText(data.text, { hideSpoilers: false })),
 		};
 	}, [convId]);
 

@@ -14,6 +14,7 @@ import { closeChat, closeMenu, forgetChat } from "./navigation";
 import * as realtime from "./realtime";
 import { refreshRowSoon } from "./sync";
 import { cancelUndo, withUndo } from "./undo";
+import { tidyFormatted } from "../../../shared/format.ts";
 
 const OFFLINE = "No connection. Check your internet and try again.";
 
@@ -50,7 +51,7 @@ export async function copyText(text: string): Promise<void> {
 
 /** Saves an edited text (shown right away, put back if the server refuses). */
 export async function editMessage(convId: number, message: LiveMessage, rawText: string): Promise<void> {
-	const text = rawText.trim();
+	const text = tidyFormatted(rawText);
 	if (!text || text === message.text) return;
 	const before = { text: message.text, isEdited: message.isEdited };
 	updateExisting(convId, (c) => patchMessage(c, message.id, { text, isEdited: true }));

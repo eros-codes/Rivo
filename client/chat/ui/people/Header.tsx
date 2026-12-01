@@ -1,5 +1,7 @@
-// The top bar: the menu (settings, a new group, editing the profile, log
-// out), search and "add contact".
+// The top bar: the menu on the left (settings, editing the profile, log
+// out), search, and the "add" menu on the right (a contact, a new group, a
+// new channel). Both open when hovered (a mouse), focused (a keyboard) or
+// tapped once (a touch screen); a second tap picks.
 import { useEffect, useRef, useState } from "react";
 import { Icons } from "../../../shared/ui/icons";
 import { pressable } from "../../../shared/ui/pressable";
@@ -10,39 +12,36 @@ import { logout } from "../../services/session";
 import { searchResultsRef } from "../refs";
 import { useUi } from "../selectors";
 
-function SettingsMenu() {
+/** A menu in the header that opens like the settings one: whether it is open, and its pick (which closes it). */
+function useHeaderMenu() {
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLUListElement>(null);
 	useOutsidePointer([ref], () => setOpen(false), open);
-
-	const onSettings = () => {
-		// the first tap opens the menu (on touch screens there is no hover);
-		// a mouse already opened it by hovering, a keyboard by focusing
+	/** Whether it is open already (a mouse opened it by hovering, a keyboard by focusing). */
+	const expanded = () => {
 		const list = ref.current;
-		const expanded = open || (!!list && ((window.matchMedia("(hover: hover)").matches && list.matches(":hover")) || !!list.querySelector(":focus-visible")));
-		if (!expanded) {
+		return open || (!!list && ((window.matchMedia("(hover: hover)").matches && list.matches(":hover")) || !!list.querySelector(":focus-visible")));
+	};
+	const pick = (run: () => void) => () => {
+		setOpen(false);
+		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
+		run();
+	};
+	/** The first item is the button itself: the first tap opens the menu (on touch screens there is no hover). */
+	const first = (run: () => void) => () => {
+		if (!expanded()) {
 			setOpen(true);
 			return;
 		}
-		setOpen(false);
-		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
-		openPanel("settings");
+		pick(run)();
 	};
-	const onEdit = () => {
-		setOpen(false);
-		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
-		openPanel("editProfile");
-	};
-	const onNewGroup = () => {
-		setOpen(false);
-		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
-		openDialog("newGroup");
-	};
-	const onNewChannel = () => {
-		setOpen(false);
-		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
-		openDialog("newChannel");
-	};
+	return { open, ref, pick, first };
+}
+
+function SettingsMenu() {
+	const { open, ref, pick, first } = useHeaderMenu();
+	const onSettings = first(() => openPanel("settings"));
+	const onEdit = pick(() => openPanel("editProfile"));
 	const onLogout = async () => {
 		try {
 			await logout();
@@ -61,14 +60,6 @@ function SettingsMenu() {
 					<Icons.Gear className="settings-icon" />
 					<span>Settings</span>
 				</li>
-				<li className="new-group-section" {...pressable(onNewGroup)}>
-					<Icons.People />
-					<span>New Group</span>
-				</li>
-				<li className="new-channel-section" {...pressable(onNewChannel)}>
-					<Icons.Bell />
-					<span>New Channel</span>
-				</li>
 				<li className="edit-section" {...pressable(onEdit)}>
 					<Icons.Edit />
 					<span>Edit Profile</span>
@@ -76,6 +67,32 @@ function SettingsMenu() {
 				<li className="logout-section" {...pressable(() => void onLogout())}>
 					<Icons.Logout />
 					<span>Log Out</span>
+				</li>
+			</ul>
+		</>
+	);
+}
+
+/** The "add" menu on the right: a contact, a new group, a new channel. */
+function AddMenu() {
+	const { open, ref, pick, first } = useHeaderMenu();
+	return (
+		<>
+			<span className="add-friends" aria-hidden="true">
+				<Icons.AddFriend />
+			</span>
+			<ul ref={ref} className={`settings-list add-list${open ? " open" : ""}`} aria-label="Add">
+				<li className="add-contact-section" {...pressable(first(() => openDialog("addContact")))} aria-label="Add contact">
+					<Icons.AddFriend />
+					<span>Add Contact</span>
+				</li>
+				<li className="add-item new-group-section" {...pressable(pick(() => openDialog("newGroup")))}>
+					<Icons.People />
+					<span>New Group</span>
+				</li>
+				<li className="add-item new-channel-section" {...pressable(pick(() => openDialog("newChannel")))}>
+					<Icons.Bell />
+					<span>New Channel</span>
 				</li>
 			</ul>
 		</>
@@ -149,9 +166,7 @@ export function Header({ hidden, withMusic = false }: { hidden: boolean; withMus
 		<header className={`main-header${withMusic ? " with-music" : ""}`} style={hidden ? { display: "none" } : undefined}>
 			<SettingsMenu />
 			<SearchBox />
-			<span className="add-friends" {...pressable(() => openDialog("addContact"))} aria-label="Add contact">
-				<Icons.AddFriend />
-			</span>
+			<AddMenu />
 		</header>
 	);
 }

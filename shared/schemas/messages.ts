@@ -4,11 +4,18 @@ import { z } from "zod";
 import { ALBUM_MAX } from "../media.ts";
 import { BATCH_MAX, EMOJI_MAX_LENGTH, MESSAGE_MAX_LENGTH, MESSAGE_SEARCH_MAX } from "../limits.ts";
 import { clientId, flag, id, nullableId, optionalId, toId, trimmed } from "./common.ts";
+import { plainLength, tidyFormatted } from "../format.ts";
 
 const INVALID = "Invalid data";
 
+/** Whether a text (its formatting not counted) is short enough; its marks may not be more than that again. */
+const fits = (t: string) => plainLength(t) <= MESSAGE_MAX_LENGTH && t.length <= MESSAGE_MAX_LENGTH * 4;
+
+/** A text as a message keeps it: trimmed, its formatting tidied (shared/format.ts). */
+const formattedText = () => trimmed(INVALID).transform(tidyFormatted);
+
 /** A message's text: trimmed, not empty, not too long. */
-export const messageText = trimmed(INVALID).refine((t) => t.length > 0 && t.length <= MESSAGE_MAX_LENGTH, { error: INVALID });
+export const messageText = formattedText().refine((t) => t.length > 0 && fits(t), { error: INVALID });
 
 /** When a time capsule opens: an ISO date or a timestamp (ms); only read for a capsule. */
 const capsuleTime = z.union([z.string(), z.number()], { error: "scheduledFor invalid" }).nullish();
@@ -34,7 +41,7 @@ export const SendMessage = z
 		attachmentId: nullableId("Invalid attachmentId"),
 		/** an album: several finished uploads (photos / videos), in order */
 		attachmentIds: z.array(id("Invalid attachmentIds"), { error: "Invalid attachmentIds" }).max(ALBUM_MAX, { error: "Invalid attachmentIds" }).nullish(),
-		text: trimmed(INVALID),
+		text: formattedText(),
 		isOneTime: flag,
 		isTimeCapsule: flag,
 		clientId,
@@ -43,7 +50,7 @@ export const SendMessage = z
 	})
 	.superRefine((m, ctx) => {
 		const fail = (message: string) => ctx.addIssue({ code: "custom", message });
-		if (m.text.length > MESSAGE_MAX_LENGTH) return fail(INVALID);
+		if (!fits(m.text)) return fail(INVALID);
 		const files = m.attachmentIds?.length ? m.attachmentIds : [];
 		if (files.length && m.attachmentId) return fail(INVALID);
 		if (new Set(files).size !== files.length) return fail("Invalid attachmentIds");

@@ -102,7 +102,7 @@
 	flex-direction: column;
 	z-index: 1001;
 	list-style: none;
-	max-height: 13.6rem;
+	max-height: 10rem;
 	transition: all 0.3s ease-in-out;
 	overflow: hidden;
 	white-space: nowrap;
@@ -145,7 +145,7 @@
 }
 .settings-list:focus-within {
 	width: 12rem;
-	height: 13.2rem;
+	height: 8rem;
 	transform: translateY(2.8rem);
 	z-index: 3000;
 }
@@ -153,9 +153,7 @@
 	opacity: 1;
 	visibility: visible;
 }
-.settings-list:focus-within .edit-section,
-.settings-list:focus-within .new-group-section,
-.settings-list:focus-within .new-channel-section {
+.settings-list:focus-within .edit-section {
 	opacity: 1;
 	visibility: visible;
 }
@@ -163,9 +161,7 @@
 	opacity: 1;
 	visibility: visible;
 }
-.edit-section,
-.new-group-section,
-.new-channel-section {
+.edit-section {
 	transition: all 0.3s ease-in-out;
 	opacity: 0;
 	visibility: hidden;
@@ -179,14 +175,12 @@
 }
 .settings-list.open{
   width: 12rem;
-  height: 13.2rem;
+  height: 8rem;
   transform: translateY(2.8rem);
   z-index: 300;
 }
 .settings-list.open .settings-section span,
 .settings-list.open .edit-section,
-.settings-list.open .new-group-section,
-.settings-list.open .new-channel-section,
 .settings-list.open .logout-section {
   opacity: 1;
   visibility: visible;
@@ -216,7 +210,7 @@
 	}
 	.settings-list:hover {
 		width: 12rem;
-		height: 13.2rem;
+		height: 8rem;
 		transform: translateY(2.8rem);
 		z-index: 3000;
 	}
@@ -224,13 +218,56 @@
 		opacity: 1;
 		visibility: visible;
 	}
-	.settings-list:hover .edit-section,
-	.settings-list:hover .new-group-section,
-	.settings-list:hover .new-channel-section {
+	.settings-list:hover .edit-section {
 		opacity: 1;
 		visibility: visible;
 	}
 	.settings-list:hover .logout-section {
+		opacity: 1;
+		visibility: visible;
+	}
+}
+
+/* The "add" menu on the right (a contact, a new group, a new channel): the
+   settings menu's twin, anchored to the right edge and opening leftwards,
+   its icons on the right. */
+.main-header > span.add-friends {
+	visibility: hidden;
+}
+.settings-list.add-list {
+	left: auto;
+	right: 2rem;
+	direction: rtl;
+}
+.add-list svg {
+	margin-right: 0;
+	margin-left: 1rem;
+}
+.add-list li span {
+	left: auto;
+	right: -0.6rem;
+	direction: ltr;
+	unicode-bidi: isolate;
+}
+.add-contact-section span,
+.add-item {
+	transition: all 0.3s ease-in-out;
+	opacity: 0;
+	visibility: hidden;
+}
+.add-item {
+	color: var(--text-main-color);
+}
+.settings-list.add-list:focus-within .add-contact-section span,
+.settings-list.add-list:focus-within .add-item,
+.settings-list.add-list.open .add-contact-section span,
+.settings-list.add-list.open .add-item {
+	opacity: 1;
+	visibility: visible;
+}
+@media all and (min-width: 700px) {
+	.settings-list.add-list:hover .add-contact-section span,
+	.settings-list.add-list:hover .add-item {
 		opacity: 1;
 		visibility: visible;
 	}

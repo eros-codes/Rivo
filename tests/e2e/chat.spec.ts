@@ -18,10 +18,10 @@ test("two people chat live: send, seen, typing, reply, edit, delete with undo", 
 	// read on the other side: the "seen" mark
 	await expect(bubble(A.page, "Hello Ben").locator(".chat-message-status svg circle")).toHaveCount(1);
 
-	await B.page.click("textarea.message-input");
+	await B.page.click(".message-input");
 	await B.page.keyboard.type("typing...", { delay: 50 });
 	await expect(A.page.locator(".chat-typing-status")).toContainText("typing");
-	await B.page.fill("textarea.message-input", "");
+	await B.page.fill(".message-input", "");
 
 	await act(B.page, "Hello Ben", "Reply");
 	await B.page.keyboard.type("Hi Ann");
@@ -29,7 +29,7 @@ test("two people chat live: send, seen, typing, reply, edit, delete with undo", 
 	await expect(bubble(A.page, "Hi Ann").locator(".chat-reply-text")).toHaveText("Hello Ben");
 
 	await act(A.page, "Hello Ben", "Edit");
-	await A.page.fill("textarea.message-input", "Hello Ben (edited)");
+	await A.page.fill(".message-input", "Hello Ben (edited)");
 	await A.page.keyboard.press("Enter");
 	await expect(bubble(B.page, "Hello Ben (edited)").locator(".chat-edited-label")).toBeVisible();
 
@@ -227,7 +227,7 @@ test("what changed while the connection was down (a new message, an edit) arrive
 	await line.cut();
 	await send(B.page, "during the blip");
 	await act(B.page, "before the blip", "Edit");
-	await B.page.fill("textarea.message-input", "before the blip (edited)");
+	await B.page.fill(".message-input", "before the blip (edited)");
 	await B.page.keyboard.press("Enter");
 	await expect(bubble(B.page, "before the blip (edited)")).toBeVisible();
 	await page.waitForTimeout(500);
@@ -333,7 +333,7 @@ test("the newest message stays clear of the message box as it grows", async ({ b
 			return Math.round(document.querySelector(".chat-send-message")!.getBoundingClientRect().top - last.bottom);
 		});
 	await expect.poll(gap).toBeGreaterThanOrEqual(0);
-	await page.fill("textarea.message-input", "one\ntwo\nthree\nfour");
+	await page.fill(".message-input", "one\ntwo\nthree\nfour");
 	await page.waitForTimeout(500);
 	expect(await gap(), "not under the taller box").toBeGreaterThanOrEqual(0);
 });

@@ -26,7 +26,8 @@ import type { SendMode } from "../../state/types";
 import { CapsulePicker } from "./CapsulePicker";
 import { Avatar } from "../../../shared/ui/Avatar";
 import { groups, nameIn } from "../../state/groupModel";
-import { MARK_OF, type FormatStyle } from "../../../../shared/format.ts";
+import { plainLength, plainText, spliceFormatted, stripMarks, type FormatStyle } from "../../../../shared/format.ts";
+import { RichInput, type RichInputHandle } from "./RichInput";
 import type { GroupMember } from "../../../shared/api/types";
 import { EmojiPicker } from "./EmojiPicker";
 
@@ -77,7 +78,7 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const convId = row.conversationId;
 	const state = useStore(composers, (s) => s[convId] ?? EMPTY_COMPOSER);
 	const { draft, action, mode } = state;
-	const input = useRef<HTMLTextAreaElement>(null);
+	const input = useRef<RichInputHandle>(null);
 	const selection = useRef({ start: 0, end: 0 });
 	const [emojiOpen, setEmojiOpen] = useState(false);
 	const [popup, setPopup] = useState(false);
@@ -122,25 +123,17 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	// an edit or reply puts the cursor in the box
 	useEffect(() => {
 		if (!action || action.kind === "forward") return;
-		const ta = input.current;
-		if (!ta) return;
-		ta.focus({ preventScroll: true });
-		const end = ta.value.length;
-		ta.setSelectionRange(end, end);
+		input.current?.toEnd();
 	}, [action]);
 
-	// the box grows with its text, up to seven lines
+	// the box grows with its text, up to seven lines (then it scrolls)
 	useLayoutEffect(() => {
-		const ta = input.current;
-		if (!ta) return;
-		const cs = getComputedStyle(ta);
+		const el = input.current?.el;
+		if (!el) return;
+		const cs = getComputedStyle(el);
 		const line = parseFloat(cs.lineHeight) || 22.4;
 		const chrome = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
-		const max = line * MAX_LINES + chrome;
-		ta.style.height = "auto";
-		const want = ta.scrollHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
-		ta.style.height = `${Math.min(want, max)}px`;
-		ta.style.overflowY = want > max ? "auto" : "hidden";
+		el.style.maxHeight = `${line * MAX_LINES + chrome}px`;
 	}, [draft]);
 
 	// a tap outside closes the emoji panel and the send options
@@ -313,7 +306,7 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const [mentionClosed, setMentionClosed] = useState<number | null>(null);
 	const meIdNow = session.get().me?.id ?? null;
 	const groupInfo = useStore(groups, (s) => (row.type === "group" ? (s[convId] ?? null) : null));
-	const mention = range.focused && range.start === range.end ? mentionAt(draft, range.start) : null;
+	const mention = range.focused && range.start === range.end ? mentionAt(stripMarks(draft), range.start) : null;
 	const people = mention && groupInfo && mention.start !== mentionClosed ? suggestions(groupInfo.members, mention.query, meIdNow) : [];
 	const showFormat = range.focused && range.end > range.start;
 	useEffect(() => setPick(0), [mention?.query, mention?.start]);
@@ -331,50 +324,27 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	};
 	useLayoutEffect(() => {
 		const want = caretAfter.current;
-		const ta = input.current;
-		if (!want || !ta) return;
+		if (!want || !input.current) return;
 		caretAfter.current = null;
-		ta.focus({ preventScroll: true });
-		ta.setSelectionRange(want.start, want.end);
+		input.current.setRange(want.start, want.end);
 	}, [draft]);
 
-	/** Wraps the selection in a style's marks (or takes them away when it already has them). */
-	const applyFormat = (style: FormatStyle) => {
-		const ta = input.current;
-		if (!ta) return;
-		const mark = MARK_OF[style];
-		const value = getComposer(convId).draft;
-		let start = ta.selectionStart;
-		let end = ta.selectionEnd;
-		if (start === end) return;
-		// (spaces at the edges of a selection stay outside the marks)
-		while (start < end && /\s/.test(value[start]!)) start++;
-		while (end > start && /\s/.test(value[end - 1]!)) end--;
-		if (start === end) return;
-		const wrapped = value.slice(start - mark.length, start) === mark && value.slice(end, end + mark.length) === mark;
-		const next = wrapped
-			? value.slice(0, start - mark.length) + value.slice(start, end) + value.slice(end + mark.length)
-			: value.slice(0, start) + mark + value.slice(start, end) + mark + value.slice(end);
-		if (next.length > MAX_LENGTH) return;
-		setDraft(next);
-		const shift = wrapped ? -mark.length : mark.length;
-		placeCaret(start + shift, end + shift);
-	};
+	/** Makes the selected text bold, italic… (or not any more, when it already is). */
+	const applyFormat = (style: FormatStyle) => input.current?.toggle(style);
 
 	/** Puts someone's @username in place of the "@…" being typed. */
 	const insertMention = (m: GroupMember) => {
 		if (!mention) return;
-		const value = getComposer(convId).draft;
 		const text = `@${m.person.username} `;
-		const next = value.slice(0, mention.start) + text + value.slice(range.start);
-		if (next.length > MAX_LENGTH) return;
+		const next = spliceFormatted(getComposer(convId).draft, mention.start, range.start, text);
+		if (plainLength(next) > MAX_LENGTH) return;
 		setDraft(next);
 		placeCaret(mention.start + text.length);
 	};
 
-	const trackRange = (ta: HTMLTextAreaElement, focused = true) => {
-		selection.current = { start: ta.selectionStart, end: ta.selectionEnd };
-		setRange({ start: ta.selectionStart, end: ta.selectionEnd, focused });
+	const trackRange = (r: { start: number; end: number } | null) => {
+		if (r) selection.current = r;
+		setRange(r ? { ...r, focused: true } : (x) => ({ ...x, focused: false }));
 	};
 
 	const cancelAction = () => {
@@ -408,7 +378,7 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 			patchComposer(convId, { draft: "", action: null, mode: "normal", scheduledFor: null });
 			return;
 		}
-		if (!c.draft.trim()) return;
+		if (!stripMarks(c.draft).trim()) return;
 		const ok = sendText(convId, c.draft, {
 			replyTo: c.action?.kind === "reply" ? c.action.message : null,
 			isOneTime: c.mode === "one-time",
@@ -422,21 +392,16 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const insertEmoji = (emoji: string) => {
 		const { start, end } = selection.current;
 		const value = getComposer(convId).draft;
-		const next = value.slice(0, start) + emoji + value.slice(end);
-		if (next.length > MAX_LENGTH) return;
-		setDraft(next);
-		const caret = start + emoji.length;
+		const len = plainLength(value);
+		const next = spliceFormatted(value, Math.min(start, len), Math.min(end, len), emoji);
+		if (plainLength(next) > MAX_LENGTH) return;
+		const caret = Math.min(start, len) + emoji.length;
 		selection.current = { start: caret, end: caret };
 		// the panel stays open for the next one (a tap outside or the button closes it).
 		// With a mouse the caret goes back to the text; on a phone that would raise
 		// the keyboard over the panel.
-		if (!matchMedia("(pointer: fine)").matches) return;
-		requestAnimationFrame(() => {
-			const ta = input.current;
-			if (!ta) return;
-			ta.focus({ preventScroll: true });
-			ta.setSelectionRange(caret, caret);
-		});
+		if (matchMedia("(pointer: fine)").matches) caretAfter.current = { start: caret, end: caret };
+		setDraft(next);
 	};
 
 	const chooseSlot = (slot: 1 | 2) => {
@@ -464,14 +429,14 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	useEffect(() => () => endPress(), []);
 
 	let preview: { name: string; text: string } | null = null;
-	if (action?.kind === "edit") preview = { name: "Edit", text: oneLine(action.message.text ?? "") };
+	if (action?.kind === "edit") preview = { name: "Edit", text: oneLine(plainText(action.message.text ?? "")) };
 	else if (action?.kind === "reply") {
 		const mine = action.message.senderId === session.get().me?.id || row.isSaved;
-		preview = { name: `Replying to ${mine ? "You" : displayName(row)}`, text: withKind(action.message.kind, oneLine(action.message.text ?? "")) };
+		preview = { name: `Replying to ${mine ? "You" : displayName(row)}`, text: withKind(action.message.kind, oneLine(plainText(action.message.text ?? ""))) };
 	} else if (action?.kind === "forward") {
 		preview =
 			action.items.length === 1
-				? { name: `Forwarding message from ${action.fromName}`, text: withKind(action.items[0]!.kind, oneLine(action.items[0]!.text)) }
+				? { name: `Forwarding message from ${action.fromName}`, text: withKind(action.items[0]!.kind, oneLine(plainText(action.items[0]!.text))) }
 				: { name: `Forwarding from: ${action.fromName}`, text: `${action.items.length} messages` };
 	}
 
@@ -610,30 +575,20 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 				</button>
 				{emojiOpen && <EmojiPicker onPick={insertEmoji} dark={dark} />}
 			</div>
-			<textarea
+			<RichInput
 				ref={input}
-				rows={1}
 				placeholder={canAttach && files.length > 0 ? "Add a caption..." : "Message..."}
 				className={`message-input${preview ? " input-rounded-bottom" : ""}${micShown ? " with-mic" : ""}`}
-				name="msg"
-				aria-label="Message"
-				dir={textDirection(draft)}
+				label="Message"
+				dir={textDirection(stripMarks(draft))}
 				maxLength={MAX_LENGTH}
 				value={draft}
 				enterKeyHint={enterSends() ? "send" : "enter"}
-				onChange={(e) => {
-					setDraft(e.target.value);
-					trackRange(e.target);
-				}}
-				onBlur={(e) => trackRange(e.currentTarget, false)}
-				onFocus={(e) => trackRange(e.currentTarget)}
-				onSelect={(e) => trackRange(e.currentTarget)}
-				onPaste={(e) => {
+				onChange={setDraft}
+				onSelect={trackRange}
+				onPasteFiles={(pasted) => {
 					// a picture pasted into the box is added to send
-					const pasted = [...e.clipboardData.files];
-					if (!canAttach || pasted.length === 0) return;
-					e.preventDefault();
-					void addFiles(pasted, "photo");
+					if (canAttach) void addFiles(pasted, "photo");
 				}}
 				onKeyDown={(e) => {
 					// the people suggested for an "@…"

@@ -28,8 +28,8 @@ npm run build && npm run test:e2e  # in a browser (once: npx playwright install 
 npm run loadtest                   # many people chatting at once, measured (not part of check)
 ```
 
-The tests are TypeScript too and are checked against the same `shared/` contract (unit 37,
-api 65, browser 48). They also run on every push to GitHub, in GitHub Actions
+The tests are TypeScript too and are checked against the same `shared/` contract (unit 47,
+api 87, browser 55). They also run on every push to GitHub, in GitHub Actions
 (`.github/workflows/ci.yml`), where the browser tests run in Firefox and WebKit (Safari) as well.
 
 ## Operations

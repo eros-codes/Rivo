@@ -10,6 +10,7 @@ import {
 	EditMessage,
 	ForwardMessages,
 	MarkSeen,
+	MarkViewed,
 	MessageRef,
 	React,
 	SendMessage,
@@ -62,6 +63,10 @@ export interface ServerEvents {
 	};
 	"contact:upsert": ContactRow;
 	"contact:removed": { contactUserId: number; contactRowId: number; conversationId: number };
+	/** this user is no longer in a group: left (from another device), removed, or the group was deleted */
+	"chat:gone": { conversationId: number; contactRowId: number; reason: "left" | "removed" | "deleted" };
+	/** a group's name, picture, people or roles changed: its row shows the new name, picture and count; an open info page is fetched again */
+	"group:updated": { conversationId: number; title: string; photo: string | null; memberCount: number };
 	"session:ended": undefined;
 }
 
@@ -77,6 +82,7 @@ export const ClientEventSchemas = {
 	"message:pin": MessageRef,
 	"reaction:add": React,
 	"message:seen": MarkSeen,
+	"messages:viewed": MarkViewed,
 	"typing:start": ConversationRef,
 	"typing:stop": ConversationRef,
 	"conversation:join": ConversationRef,
@@ -98,6 +104,8 @@ export interface ClientAcks {
 	"message:pin": Ack<Pinned>;
 	"reaction:add": Ack<Reacted>;
 	"message:seen": Ack<Seen>;
+	/** the posts this view counted (the others had counted this reader already) */
+	"messages:viewed": Ack<{ counted: number[] }>;
 }
 
 /** A payload as the server reads it (after its schema). */
@@ -141,6 +149,7 @@ export interface ClientPayloads {
 	"message:pin": { messageId: number };
 	"reaction:add": { messageId: number; emoji: string };
 	"message:seen": { conversationId: number; upToId: number };
+	"messages:viewed": { conversationId: number; messageIds: number[] };
 	"typing:start": { conversationId: number };
 	"typing:stop": { conversationId: number };
 	"conversation:join": { conversationId: number };
@@ -168,6 +177,7 @@ export type PayloadsFitTheSchemas = [
 	Check<Fits<"message:pin">>,
 	Check<Fits<"reaction:add">>,
 	Check<Fits<"message:seen">>,
+	Check<Fits<"messages:viewed">>,
 	Check<Fits<"typing:start">>,
 	Check<Fits<"typing:stop">>,
 	Check<Fits<"conversation:join">>,

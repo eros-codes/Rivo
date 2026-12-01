@@ -205,6 +205,27 @@ cd ~/rivo && bash scripts/deploy.sh
 Pull, `npm ci`, migrations, build, restart, health check; it stops at the first
 step that fails.
 
+### An update with a migration that moves data
+
+Some migrations do more than add a column: they move rows. Conversations v2
+(`docs/CONVERSATIONS-V2.md`) is one. For those, around the usual update:
+
+```bash
+cd ~/rivo && bash scripts/backup-db.sh   # a backup taken just before
+git pull && npm run db:check             # what the migration will change (it changes nothing itself)
+bash scripts/deploy.sh                    # the update, the migrations with it
+```
+
+`db:check` names anything the migration will merge (two direct chats for the
+same two people: their messages go into one, none deleted) and anything it
+counts differently (an unseen message before a seen one counts as read from
+then on). Each v2 migration is one transaction, and the second one compares
+the new tables with the old ones before it removes anything: if they differ
+it stops with an error naming what differs, and the database is left
+exactly as it was. Then the old release still runs on it
+(`git checkout <previous commit>`, `bash scripts/deploy.sh`), and the backup
+is there in any case (`npm run db:restore`).
+
 ## When something is wrong
 
 | What you see | Where to look |

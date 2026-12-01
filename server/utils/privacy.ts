@@ -4,9 +4,10 @@
 // picture: "everyone", "contacts" (people *they* have saved as a contact) or
 // "nobody". Blocking someone also hides all three from that person.
 //
-// A contact row the server made by itself (someone added this user, which
-// puts them in this user's list too) is not "saved by them": otherwise anyone
-// could see a "contacts only" profile just by adding its owner.
+// "Contacts" is the user's address book (Contact rows are only ever the
+// owner's own choice): someone who merely added this user, or wrote to them,
+// is not in it — otherwise anyone could see a "contacts only" profile just
+// by adding its owner.
 import prisma from "../prisma.ts";
 
 /** How one user treats another: saved them as a contact, blocked them. */
@@ -38,16 +39,13 @@ export async function relationsFor(viewerId: number, targetIds: readonly (number
 	const ids = [...new Set((targetIds || []).filter((id): id is number => Number.isInteger(id) && id !== viewerId))];
 	const map = new Map<number, Relation>();
 	if (!Number.isInteger(viewerId) || ids.length === 0) return map;
-	const rows = await prisma.contact.findMany({
-		where: { ownerId: { in: ids }, contactId: viewerId },
-		select: { ownerId: true, isBlocked: true, addedByOwner: true },
-	});
-	for (const r of rows) {
-		const cur = map.get(r.ownerId) || { hasViewer: false, blockedViewer: false };
-		if (r.addedByOwner) cur.hasViewer = true;
-		if (r.isBlocked) cur.blockedViewer = true;
-		map.set(r.ownerId, cur);
-	}
+	const [saved, blocks] = await Promise.all([
+		prisma.contact.findMany({ where: { ownerId: { in: ids }, contactId: viewerId }, select: { ownerId: true } }),
+		prisma.block.findMany({ where: { blockerId: { in: ids }, blockedId: viewerId }, select: { blockerId: true } }),
+	]);
+	const of = (id: number) => map.get(id) ?? map.set(id, { hasViewer: false, blockedViewer: false }).get(id)!;
+	for (const r of saved) of(r.ownerId).hasViewer = true;
+	for (const r of blocks) of(r.blockerId).blockedViewer = true;
 	return map;
 }
 
@@ -59,16 +57,13 @@ export async function audienceOf(targetId: number, viewerIds: readonly (number |
 	const ids = [...new Set((viewerIds || []).filter((id): id is number => Number.isInteger(id) && id !== targetId))];
 	const map = new Map<number, Relation>();
 	if (!Number.isInteger(targetId) || ids.length === 0) return map;
-	const rows = await prisma.contact.findMany({
-		where: { ownerId: targetId, contactId: { in: ids } },
-		select: { contactId: true, isBlocked: true, addedByOwner: true },
-	});
-	for (const r of rows) {
-		const cur = map.get(r.contactId) || { hasViewer: false, blockedViewer: false };
-		if (r.addedByOwner) cur.hasViewer = true;
-		if (r.isBlocked) cur.blockedViewer = true;
-		map.set(r.contactId, cur);
-	}
+	const [saved, blocks] = await Promise.all([
+		prisma.contact.findMany({ where: { ownerId: targetId, contactId: { in: ids } }, select: { contactId: true } }),
+		prisma.block.findMany({ where: { blockerId: targetId, blockedId: { in: ids } }, select: { blockedId: true } }),
+	]);
+	const of = (id: number) => map.get(id) ?? map.set(id, { hasViewer: false, blockedViewer: false }).get(id)!;
+	for (const r of saved) of(r.contactId).hasViewer = true;
+	for (const r of blocks) of(r.blockedId).blockedViewer = true;
 	return map;
 }
 

@@ -8,7 +8,7 @@ import { Avatar } from "../../../shared/ui/Avatar";
 import { Icons } from "../../../shared/ui/icons";
 import { deleteChat, setArchived, toggleMute, togglePinChat } from "../../services/actions";
 import { openChat } from "../../services/navigation";
-import { displayName, effectiveLast, isDeletedAccount, isOnline, type EffectiveLast } from "../../state/contactModel";
+import { displayName, effectiveLast, isDeletedAccount, isOnline, type EffectiveLast, rowPicture } from "../../state/contactModel";
 import type { Pending } from "../../state/types";
 
 export type SwipeSide = "closed" | "left" | "right";
@@ -178,7 +178,7 @@ export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId,
 				) : (
 					<Avatar
 						name={name}
-						picture={row.contact?.profilePics[0]}
+						picture={rowPicture(row)}
 						className={`active-chat-profile${isOnline(row) ? " online" : ""}`}
 						online={isOnline(row)}
 						deleted={isDeletedAccount(row)}

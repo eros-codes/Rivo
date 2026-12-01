@@ -5,6 +5,7 @@ import { ApiError, errorText } from "../../shared/api/http";
 import type { ContactRow, LiveMessage } from "../../shared/api/types";
 import { clearUpTo, getCache, insertPinned, patchMessage, removeFromCache, updateExisting } from "../state/chatModel";
 import { getRow, patchRow, realName, removeRow, toPreview, upsertRow } from "../state/contactModel";
+import { memberOf } from "../state/groupModel";
 import { patchComposer } from "../state/composerModel";
 import { contacts, session, ui, undoing } from "../state/stores";
 import type { ForwardSource } from "../state/types";
@@ -172,7 +173,8 @@ export function forwardSource(convId: number, m: LiveMessage): ForwardSource {
 	let author: string;
 	if (m.forwardedFrom) author = m.forwardedFrom;
 	else if (m.senderId === me?.id || row?.isSaved) author = me?.name ?? "";
-	else author = realName(row);
+	// (in a group: whoever wrote it, by their own name)
+	else author = row?.type === "group" ? (memberOf(convId, m.senderId)?.person.name ?? "") : realName(row);
 	return { sourceId: m.id, text: m.text ?? "", forwardedFrom: author || "Unknown", kind: m.kind };
 }
 

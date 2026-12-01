@@ -7,7 +7,9 @@ import { Icons } from "../../../shared/ui/icons";
 import { copyText, deleteMessages, forwardSource, react, startEdit, startReply, togglePin } from "../../services/actions";
 import { closeMenu, openDialog, startSelection } from "../../services/navigation";
 import { saveFileWithToast } from "../../services/media";
-import { displayName, isDeletedAccount } from "../../state/contactModel";
+import { displayName, isChannel, isDeletedAccount, isGroup } from "../../state/contactModel";
+import { memberName } from "../../state/groupModel";
+import { can } from "../../../../shared/groups.ts";
 import { ui } from "../../state/stores";
 
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
@@ -55,7 +57,10 @@ export function MessageMenu({
 	// (a file's caption may be edited; one sent without a caption has nothing to edit)
 	const canEdit = mine && !message.forwardedFrom && !message.isOneTime && !sealed && (message.kind === "text" || !!message.text);
 	const file = message.kind !== "text" ? message.attachment : null;
-	const canPin = !(message.isLocked && !mine);
+	// in a group, pinning and deleting someone else's message take the rights for it
+	const group = isGroup(row) ? row.group : null;
+	const canPin = !(message.isLocked && !mine) && (!group || can(group, "pin"));
+	const canDelete = mine || (!!group && can(group, "messages"));
 
 	// position everything around the message, then show it
 	useLayoutEffect(() => {
@@ -163,14 +168,16 @@ export function MessageMenu({
 	};
 
 	const items: { key: string; label: string; icon: ReactNode; onClick: () => void; danger?: boolean }[] = [];
-	if (!hiddenContent && !cannotSend) items.push({ key: "reply", label: "Reply", icon: <Icons.Reply />, onClick: run(() => startReply(convId, message)) });
+	// (a channel: only those who post there reply there)
+	const canWrite = !isChannel(row) || (!!group && can(group, "post"));
+	if (!hiddenContent && !cannotSend && canWrite) items.push({ key: "reply", label: "Reply", icon: <Icons.Reply />, onClick: run(() => startReply(convId, message)) });
 	if (!hiddenContent) {
 		items.push({
 			key: "forward",
 			label: "Forward",
 			icon: <Icons.Forward />,
 			onClick: run(() => {
-				ui.set((s) => ({ ...s, forwarding: { items: [forwardSource(convId, message)], fromName: mine || row.isSaved ? "You" : displayName(row) } }));
+				ui.set((s) => ({ ...s, forwarding: { items: [forwardSource(convId, message)], fromName: mine || row.isSaved ? "You" : group ? memberName(convId, message.senderId) : displayName(row) } }));
 				openDialog("forward");
 			}),
 		});
@@ -198,8 +205,11 @@ export function MessageMenu({
 			icon: <span className="pin-icon">{message.isPinned ? <Icons.Unpin /> : <Icons.Pin />}</span>,
 			onClick: () => void togglePin(convId, message),
 		});
+	// one's own message in a group: who saw it
+	if (group && !isChannel(row) && mine && message.kind !== "service")
+		items.push({ key: "seenby", label: "Seen By", icon: <Icons.Seen />, onClick: run(() => ui.set((s) => ({ ...s, seenBy: message.id }))) });
 	items.push({ key: "select", label: "Select Message", icon: <Icons.Select />, onClick: run(() => startSelection(convId, message.id)) });
-	if (mine) items.push({ key: "delete", label: "Delete Message", icon: <Icons.Delete />, onClick: run(() => deleteMessages(convId, [message.id])), danger: true });
+	if (canDelete) items.push({ key: "delete", label: "Delete Message", icon: <Icons.Delete />, onClick: run(() => deleteMessages(convId, [message.id])), danger: true });
 
 	const hidden: CSSProperties = layout ? {} : { visibility: "hidden" };
 	// (going away: nothing in it can be tapped any more, and taps reach the chat)

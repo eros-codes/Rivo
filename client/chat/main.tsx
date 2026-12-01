@@ -13,7 +13,9 @@ import { contacts, toasts, ui } from "./state/stores";
 import { serverNow } from "./services/clock";
 import { installEventHandlers } from "./services/events";
 import { showToast } from "./services/feedback";
-import { openChat } from "./services/navigation";
+import { openChat, openPerson } from "./services/navigation";
+import { openJoin } from "./services/groups";
+import { INVITE_TOKEN_PATTERN, USERNAME_PATTERN } from "../../shared/limits.ts";
 import { holdSends, requeueAfterReconnect } from "./services/outbox";
 import { persistOutbox, restoreOutbox } from "./services/outboxStore";
 import { enablePush, initPush, pushState, registerServiceWorker } from "./services/push";
@@ -42,6 +44,24 @@ function takeLinkFromUrl(): ChatLink | null {
 	const conversationId = positiveInt(params.get("conversationId"));
 	if (params.has("conversationId") || params.has("messageId")) history.replaceState(history.state, "", location.pathname);
 	return conversationId ? { conversationId, messageId: positiveInt(params.get("messageId")) } : null;
+}
+
+/** ?u=username: someone's profile link (/@username sends here), removed from the address once read. */
+function takePersonFromUrl(): string | null {
+	const params = new URLSearchParams(location.search);
+	const u = params.get("u");
+	if (u === null) return null;
+	history.replaceState(history.state, "", location.pathname);
+	return USERNAME_PATTERN.test(u) ? u : null;
+}
+
+/** ?join=token: a group's invite link (/+token sends here), removed from the address once read. */
+function takeInviteFromUrl(): string | null {
+	const params = new URLSearchParams(location.search);
+	const t = params.get("join");
+	if (t === null) return null;
+	history.replaceState(history.state, "", location.pathname);
+	return INVITE_TOKEN_PATTERN.test(t) ? t : null;
 }
 
 let contactsReady = false;
@@ -214,6 +234,8 @@ async function start(): Promise<void> {
 	installExitFlush();
 	listenToServiceWorker();
 	const link = takeLinkFromUrl();
+	const person = takePersonFromUrl();
+	const invite = takeInviteFromUrl();
 
 	realtime.connect({
 		onConnect(first) {
@@ -260,6 +282,8 @@ async function start(): Promise<void> {
 	const target = waitingLink ?? link;
 	waitingLink = null;
 	if (target) openLink(target);
+	if (person) openPerson(person);
+	if (invite) openJoin(invite);
 	offerNotifications();
 }
 

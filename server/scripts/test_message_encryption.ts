@@ -54,7 +54,8 @@ async function main(): Promise<number> {
 		const stored = await prisma.message.findUnique({ where: { id: created.id }, include: { reactions: { select: { userId: true, emoji: true } } } });
 		if (!stored) throw new Error("the message was not found after writing it");
 		if (stored.ciphertext?.includes(expected.text) || stored.replyToText?.includes(expected.replyToText)) throw new Error("plaintext reached the database");
-		const seen = serializeMessage(stored, user.id);
+		// (nobody else in this chat: not seen, not listened to)
+		const seen = serializeMessage({ ...stored, isSeen: false, playedAt: null }, user.id);
 		if (seen.isDeleted) throw new Error("the message reads back as deleted");
 		let failed = 0;
 		for (const field of ["text", "replyToText", "forwardedText"] as const) {

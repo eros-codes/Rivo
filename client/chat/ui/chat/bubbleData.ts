@@ -2,6 +2,8 @@
 // being sent look the same; labels are as the viewer should read them.
 import type { LiveMessage, MessageKind, Reaction, WireAttachment } from "../../../shared/api/types";
 import { KIND_PREVIEW } from "../../state/contactModel";
+import { parseService, serviceText } from "../../state/groupModel";
+import { plainText } from "../../../../shared/format.ts";
 import type { Pending, PendingFile } from "../../state/types";
 
 export interface BubbleData {
@@ -22,6 +24,13 @@ export interface BubbleData {
 	reply: { id: number; label: string; text: string } | null;
 	forwardedFrom: string | null;
 	reactions: Reaction[];
+	/** in a group, someone else's message: who wrote it ("" while not known yet) */
+	sender: { id: number; name: string } | null;
+	/** a line about the group itself ("Ann added Ben"), as it reads */
+	service: string | null;
+	/** a channel post: who signed it, and how many saw it (null elsewhere) */
+	signature: string | null;
+	views: number | null;
 	/** outgoing messages only */
 	status: "sent" | "seen" | "pending" | "failed" | null;
 	error: string | null;
@@ -39,19 +48,35 @@ export interface BubbleData {
 	uploads: PendingFile[] | null;
 }
 
-/**
- * A quote's label: "You" when it quotes the viewer, otherwise the other
- * person (as the viewer names them), whatever the sender stored.
- */
-function replyLabel(m: LiveMessage, meId: number | null, otherName: string): string {
-	if (m.replyToSenderId !== null) return m.replyToSenderId === meId ? "You" : otherName || m.replyToName || "";
-	// (the quoted message is gone: the name stored with the reply)
-	return m.replyToName || otherName || "";
+/** What the bubbles of one chat need to know about it. */
+export interface BubbleContext {
+	meId: number | null;
+	/** Saved Messages, where nobody else could see a message (no ticks) */
+	saved: boolean;
+	/** a group: the sender's name goes on the messages of others */
+	group: boolean;
+	/** a channel: no ticks (its posts count views), the signature and the views under a post */
+	channel: boolean;
+	/** someone's name as the viewer calls them (in a direct chat: the other person) */
+	nameOf: (userId: number) => string;
+	/** in a group: how far the viewer has read ("seen" there is by anyone, so unread is by this) */
+	readUpTo: number | null;
 }
 
-/** `saved`: Saved Messages, where nobody else could see a message (no ticks). */
-export function fromMessage(m: LiveMessage, meId: number | null, otherName: string, saved = false): BubbleData {
+/**
+ * A quote's label: "You" when it quotes the viewer, otherwise its author (as
+ * the viewer names them), whatever the sender stored.
+ */
+function replyLabel(m: LiveMessage, ctx: BubbleContext): string {
+	if (m.replyToSenderId !== null) return m.replyToSenderId === ctx.meId ? "You" : ctx.nameOf(m.replyToSenderId) || m.replyToName || "";
+	// (the quoted message is gone: the name stored with the reply)
+	return m.replyToName || (ctx.group ? "" : ctx.nameOf(0)) || "";
+}
+
+export function fromMessage(m: LiveMessage, ctx: BubbleContext): BubbleData {
+	const { meId, saved } = ctx;
 	const mine = m.senderId === meId;
+	const service = m.kind === "service" ? serviceText(parseService(m.text), mine ? "You" : ctx.nameOf(m.senderId), meId, ctx.channel) : null;
 	return {
 		key: `m${m.id}`,
 		id: m.id,
@@ -67,12 +92,16 @@ export function fromMessage(m: LiveMessage, meId: number | null, otherName: stri
 		isLocked: m.isLocked,
 		scheduledFor: m.scheduledFor,
 		openedAt: m.openedAt,
-		reply: m.replyToId !== null ? { id: m.replyToId, label: replyLabel(m, meId, otherName), text: m.replyToText ?? "" } : null,
+		reply: m.replyToId !== null ? { id: m.replyToId, label: replyLabel(m, ctx), text: plainText(m.replyToText ?? "") } : null,
 		forwardedFrom: m.forwardedFrom,
 		reactions: m.reactions,
-		status: mine && !saved ? (m.isSeen ? "seen" : "sent") : null,
+		sender: ctx.group && !mine && m.kind !== "service" ? { id: m.senderId, name: ctx.nameOf(m.senderId) } : null,
+		service,
+		signature: ctx.channel ? m.signature : null,
+		views: ctx.channel && !service ? m.views : null,
+		status: mine && !saved && !service && !ctx.channel ? (m.isSeen ? "seen" : "sent") : null,
 		error: null,
-		unseen: !mine && !m.isSeen,
+		unseen: !mine && (ctx.readUpTo !== null ? m.id > ctx.readUpTo : !m.isSeen),
 		kind: m.kind,
 		attachment: m.attachment,
 		attachments: m.attachments ?? (m.attachment ? [m.attachment] : []),
@@ -81,7 +110,8 @@ export function fromMessage(m: LiveMessage, meId: number | null, otherName: stri
 	};
 }
 
-export function fromPending(p: Pending, meId: number | null, otherName: string): BubbleData {
+export function fromPending(p: Pending, ctx: BubbleContext): BubbleData {
+	const { meId } = ctx;
 	return {
 		key: `p${p.clientId}`,
 		id: null,
@@ -98,9 +128,13 @@ export function fromPending(p: Pending, meId: number | null, otherName: string):
 		isLocked: false,
 		scheduledFor: p.scheduledFor,
 		openedAt: null,
-		reply: p.replyTo ? { id: p.replyTo.id, label: p.replyTo.senderId === meId ? "You" : otherName, text: p.replyTo.text } : null,
+		reply: p.replyTo ? { id: p.replyTo.id, label: p.replyTo.senderId === meId ? "You" : ctx.nameOf(p.replyTo.senderId), text: p.replyTo.text } : null,
 		forwardedFrom: p.forwardedFrom,
 		reactions: [],
+		sender: null,
+		service: null,
+		signature: null,
+		views: null,
 		status: p.status === "failed" ? "failed" : "pending",
 		error: p.error,
 		unseen: false,

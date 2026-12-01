@@ -52,6 +52,44 @@ export const usersApi = {
 	changePassword: (currentPassword: string, newPassword: string) =>
 		http.patch<Answer<"PATCH /api/users/me/password">>("/api/users/me/password", { currentPassword, newPassword } satisfies Body<"PATCH /api/users/me/password">),
 	deleteAccount: (password: string) => http.del<Answer<"DELETE /api/users/me">>("/api/users/me", { password } satisfies Body<"DELETE /api/users/me">),
+	/** people whose username starts with `query` (3 letters at least) */
+	search: (query: string, signal?: AbortSignal) => http.get<Answer<"GET /api/users/search">>(`/api/users/search${q({ q: query })}`, { signal }),
+	/** someone's profile by their username (a /@username link, an @username in a message) */
+	byUsername: (username: string, signal?: AbortSignal) =>
+		http.get<Answer<"GET /api/users/by-username/:username">>(`/api/users/by-username/${encodeURIComponent(username)}`, { signal }),
+	/** the direct chat with someone, in this user's list (no contact needed) */
+	openChat: (userId: number) => http.post<Answer<"POST /api/users/:id/chat">>(`/api/users/${userId}/chat`),
+	block: (userId: number) => http.put<Answer<"PUT /api/users/:id/block">>(`/api/users/${userId}/block`),
+	unblock: (userId: number) => http.del<Answer<"DELETE /api/users/:id/block">>(`/api/users/${userId}/block`),
+};
+
+/** Groups (docs/CONVERSATIONS-V2.md §10). */
+export const groupsApi = {
+	create: (body: Body<"POST /api/groups">) => http.post<Answer<"POST /api/groups">>("/api/groups", body),
+	info: (convId: number, signal?: AbortSignal) => http.get<Answer<"GET /api/groups/:id">>(`/api/groups/${convId}`, { signal }),
+	update: (convId: number, patch: Body<"PATCH /api/groups/:id">) => http.patch<Answer<"PATCH /api/groups/:id">>(`/api/groups/${convId}`, patch),
+	remove: (convId: number) => http.del<Answer<"DELETE /api/groups/:id">>(`/api/groups/${convId}`),
+	uploadPhoto: (convId: number, file: Blob) => {
+		const form = new FormData();
+		form.append("photo", file, "photo.jpg");
+		return http.post<Answer<"POST /api/groups/:id/photo">>(`/api/groups/${convId}/photo`, form);
+	},
+	removePhoto: (convId: number) => http.del<Answer<"DELETE /api/groups/:id/photo">>(`/api/groups/${convId}/photo`),
+	addMembers: (convId: number, userIds: number[]) =>
+		http.post<Answer<"POST /api/groups/:id/members">>(`/api/groups/${convId}/members`, { userIds } satisfies Body<"POST /api/groups/:id/members">),
+	setRole: (convId: number, userId: number, body: Body<"PATCH /api/groups/:id/members/:userId">) =>
+		http.patch<Answer<"PATCH /api/groups/:id/members/:userId">>(`/api/groups/${convId}/members/${userId}`, body),
+	removeMember: (convId: number, userId: number) => http.del<Answer<"DELETE /api/groups/:id/members/:userId">>(`/api/groups/${convId}/members/${userId}`),
+	leave: (convId: number) => http.post<Answer<"POST /api/groups/:id/leave">>(`/api/groups/${convId}/leave`),
+	newInvite: (convId: number) => http.post<Answer<"POST /api/groups/:id/invite">>(`/api/groups/${convId}/invite`),
+	dropInvite: (convId: number) => http.del<Answer<"DELETE /api/groups/:id/invite">>(`/api/groups/${convId}/invite`),
+	preview: (token: string, signal?: AbortSignal) => http.get<Answer<"GET /api/groups/join/:token">>(`/api/groups/join/${encodeURIComponent(token)}`, { signal }),
+	join: (token: string) => http.post<Answer<"POST /api/groups/join/:token">>(`/api/groups/join/${encodeURIComponent(token)}`),
+	/** public channels whose @name starts with `query` (3 letters at least) */
+	search: (query: string, signal?: AbortSignal) => http.get<Answer<"GET /api/groups/search">>(`/api/groups/search${q({ q: query })}`, { signal }),
+	byUsername: (name: string, signal?: AbortSignal) => http.get<Answer<"GET /api/groups/by-username/:username">>(`/api/groups/by-username/${encodeURIComponent(name)}`, { signal }),
+	/** a public channel: anyone joins */
+	joinPublic: (convId: number) => http.post<Answer<"POST /api/groups/:id/join">>(`/api/groups/${convId}/join`),
 };
 
 export const sessionsApi = {
@@ -86,6 +124,8 @@ export const conversationsApi = {
 
 export const messagesApi = {
 	search: (text: string, signal?: AbortSignal) => http.get<Answer<"GET /api/messages/search">>(`/api/messages/search${q({ q: text })}`, { signal }),
+	/** who saw one's own message in a group */
+	seenBy: (messageId: number, signal?: AbortSignal) => http.get<Answer<"GET /api/messages/:id/seen">>(`/api/messages/${messageId}/seen`, { signal }),
 	deleteMany: (messageIds: number[], keepalive = false) =>
 		http.post<Answer<"POST /api/messages/delete">>("/api/messages/delete", { messageIds } satisfies Body<"POST /api/messages/delete">, { keepalive }),
 };

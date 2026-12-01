@@ -1,13 +1,15 @@
 // The open chat: header, pinned bar, messages and the message box (or what
 // replaces it: Unblock, "account deleted", the selection toolbar). On a
 // phone it slides in over the lists.
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsDark, usePresence } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
 import { Icons } from "../../../shared/ui/icons";
-import { toggleBlock } from "../../services/actions";
+import { toggleBlock, toggleMute } from "../../services/actions";
+import { can } from "../../../../shared/groups.ts";
 import { focusMessage, openDialog } from "../../services/navigation";
-import { isDeletedAccount } from "../../state/contactModel";
+import { isChannel, isDeletedAccount, isGroup } from "../../state/contactModel";
+import { ensureGroup } from "../../services/groups";
 import { chats } from "../../state/stores";
 import { useMeId, useRow, useUi } from "../selectors";
 import { ChatHeader } from "./ChatHeader";
@@ -17,6 +19,7 @@ import { MENU_MS, MessageMenu } from "./MessageMenu";
 import { PinnedBar } from "./PinnedBar";
 import { PinnedViewDialog } from "./PinnedViewDialog";
 import { SelectionToolbar } from "./SelectionToolbar";
+import { StrangerBar } from "./StrangerBar";
 import { MediaViewer } from "./MediaViewer";
 import { MusicBar } from "./MusicBar";
 import { music } from "../../services/music";
@@ -66,15 +69,21 @@ function ChatView({ convId }: { convId: number }) {
 	const shownMenuMessage = menuPresence.mounted ? lastMenuMessage.current : null;
 	// unread messages from the other person below what is on screen: only the
 	// ones actually shown are marked read, so this counts down as they scroll
+	// (in a group "seen" is by anyone: unread is by this user's own pointer)
+	const readUpTo = isGroup(row) ? (row?.lastReadId ?? 0) : null;
 	const unreadBelow = useMemo(() => {
 		let n = 0;
-		for (const m of messages ?? []) if (!m.isDeleted && m.senderId !== meId && !m.isSeen) n++;
+		for (const m of messages ?? []) if (!m.isDeleted && m.senderId !== meId && (readUpTo !== null ? m.id > readUpTo : !m.isSeen)) n++;
 		return n;
-	}, [messages, meId]);
+	}, [messages, meId, readUpTo]);
+	// a group's people (their names on its messages)
+	useEffect(() => ensureGroup(convId), [convId]);
 
 	if (!row) return null;
 	const deleted = isDeletedAccount(row);
 	const blocked = row.isBlocked && !deleted;
+	// a channel: only those with the "post" right write in it
+	const readOnly = isChannel(row) && !!row.group && !can(row.group, "post");
 
 	return (
 		<section className="chat-section" ref={sectionRef}>
@@ -91,6 +100,7 @@ function ChatView({ convId }: { convId: number }) {
 				}}
 				onOpenList={() => openDialog("pinned")}
 			/>
+			<StrangerBar row={row} />
 			<button
 				type="button"
 				className={`scroll-to-bottom-btn${showDown ? " visible" : ""}`}
@@ -121,6 +131,11 @@ function ChatView({ convId }: { convId: number }) {
 			) : blocked ? (
 				<button ref={setBottomEl} type="button" className="unblock-action-btn" onClick={() => void toggleBlock(row)}>
 					Unblock
+				</button>
+			) : readOnly ? (
+				// a channel's subscribers read it: what they can do here is mute it
+				<button ref={setBottomEl} type="button" className="unblock-action-btn channel-mute-btn" onClick={() => void toggleMute(row)}>
+					{row.isMuted ? "Unmute" : "Mute"}
 				</button>
 			) : (
 				<Composer row={row} refCallback={setBottomEl} dark={dark} />

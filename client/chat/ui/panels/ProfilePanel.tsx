@@ -8,9 +8,10 @@ import { timeAgo } from "../../../shared/lib/time";
 import { Avatar } from "../../../shared/ui/Avatar";
 import { Icons } from "../../../shared/ui/icons";
 import { pressable } from "../../../shared/ui/pressable";
-import { deleteChat, deleteContact, rename, setArchived, toggleBlock } from "../../services/actions";
+import { addContact, deleteChat, deleteContact, rename, setArchived, toggleBlock } from "../../services/actions";
+import { showToast } from "../../services/feedback";
 import { closePanel } from "../../services/navigation";
-import { displayName, isDeletedAccount, isOnline } from "../../state/contactModel";
+import { displayName, isDeletedAccount, isGroup, isOnline } from "../../state/contactModel";
 import { useRow, useUi } from "../selectors";
 import { ResponsivePanel } from "./ResponsivePanel";
 
@@ -220,16 +221,33 @@ function Profile({ row }: { row: ContactRow }) {
 					>
 						Delete Chat
 					</div>
-					<div
-						{...pressable(() => {
-							closePanel();
-							deleteContact(row);
-						})}
-						id="delete-contact-btn"
-						className="danger"
-					>
-						Delete Contact
-					</div>
+					{row.isContact ? (
+						<div
+							{...pressable(() => {
+								closePanel();
+								deleteContact(row);
+							})}
+							id="delete-contact-btn"
+							className="danger"
+						>
+							Delete Contact
+						</div>
+					) : (
+						!deleted &&
+						person?.username && (
+							<div
+								{...pressable(() => {
+									void addContact(person.username, "").then(
+										() => showToast("Added to contacts", { icon: "check" }),
+										() => showToast("Couldn't add the contact. Please try again.", { icon: "error" }),
+									);
+								})}
+								id="add-contact-btn"
+							>
+								Add to Contacts
+							</div>
+						)
+					)}
 				</div>
 			</div>
 		</>
@@ -246,7 +264,7 @@ export function ProfilePanel({ phone }: { phone: boolean }) {
 	const shown = open ? row : last.current;
 
 	return (
-		<ResponsivePanel open={open && !!row && !row.isSaved} phone={phone} panelClass="contact-profile-details" dialogClass="profile-dialog" onClose={closePanel} label="Profile">
+		<ResponsivePanel open={open && !!row && !row.isSaved && !isGroup(row)} phone={phone} panelClass="contact-profile-details" dialogClass="profile-dialog" onClose={closePanel} label="Profile">
 			{shown && <Profile row={shown} />}
 		</ResponsivePanel>
 	);

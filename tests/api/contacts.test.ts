@@ -17,8 +17,14 @@ after(async () => {
 const contacts = async (u: Api) => (await u.get<"GET /api/contacts">("/api/contacts")).data;
 const savedRow = async (u: Api) => (await contacts(u)).find((c) => c.isSaved)!;
 const otherRow = async (u: Api) => (await contacts(u)).find((c) => !c.isSaved)!;
+/** `a` writes in the chat with `b`: it reaches `b`'s list with the first message. */
+async function writeFirst(a: TestUser, row: { conversationId: number }, text = "hi"): Promise<void> {
+	const s = await a.socket().ready;
+	ok(await s.request("message:send", { conversationId: row.conversationId, text, clientId: `wf${Math.random().toString(36).slice(2, 12)}` }));
+	s.close();
+}
 
-test("adding a contact tells both people live", async () => {
+test("adding a contact: this user's devices are told; the other person only once something is written", async () => {
 	const a = await newUser(srv.base, "Ann");
 	const b = await newUser(srv.base, "Ben");
 	const sa2 = await a.socket().ready; // Ann's other device
@@ -29,9 +35,16 @@ test("adding a contact tells both people live", async () => {
 	assert.equal(row.lastMessage, null);
 	const mine = await sa2.waitFor("contact:upsert");
 	assert.equal(mine.id, row.id);
+	// a contact is this user's own business: nothing in Dos's list yet
+	await sleep(200);
+	assert.equal(sb.of("contact:upsert").length, 0);
+	assert.equal((await b.get<"GET /api/contacts">("/api/contacts")).data.some((r) => r.conversationId === row.conversationId), false);
+	// the first message brings the chat into it
+	ok(await sa2.request("message:send", { conversationId: row.conversationId, text: "hi", clientId: "addfirst0001" }));
 	const theirs = await sb.waitFor("contact:upsert");
 	assert.equal(theirs.contact?.username, a.username);
 	assert.equal(theirs.conversationId, row.conversationId);
+	assert.equal(theirs.isContact, false, "Ann is not in Dos's address book");
 	const dup = await a.post<"POST /api/contacts">("/api/contacts", { username: b.username });
 	assert.equal(dup.status, 409);
 	const list = await contacts(a);
@@ -43,6 +56,7 @@ test("contact changes: serialized answer, other devices told, acting socket skip
 	const a = await newUser(srv.base, "Cat");
 	const b = await newUser(srv.base, "Dan");
 	const row = await befriend(a, b);
+	await writeFirst(a, row);
 	const s1 = await a.socket().ready;
 	const s2 = await a.socket().ready;
 	const r = await a.patch<"PATCH /api/contacts/:id">(`/api/contacts/${row.id}`, { isPinned: true, nickname: "  Danny  " }, { "X-Socket-Id": s1.id! });
@@ -76,7 +90,8 @@ test("contacts-only privacy: being added by someone does not make them your cont
 	// (a search result has no email at all)
 	const found = (await a.get(`/api/users/search?q=${b.username}`)).data;
 	assert.equal(found.find?.((u: { username: string }) => u.username === b.username)?.email ?? null, null);
-	// Bea's list has Abe (so she can answer) ...
+	// Abe writes: Bea's list has him (so she can answer) ...
+	await writeFirst(a, ab);
 	const bRow = (await contacts(b)).find((c) => c.conversationId === conv(ab));
 	assert.ok(bRow);
 	// ... and adding him herself now makes it her choice (not "already exists")
@@ -87,7 +102,7 @@ test("contacts-only privacy: being added by someone does not make them your cont
 	assert.equal((await seenByAbe())?.email, b.email);
 	assert.equal((await b.post<"POST /api/contacts">("/api/contacts", { username: a.username })).status, 409);
 
-	// writing to someone also makes them a contact
+	// writing to someone does not save them: only adding them does (the address book is one's own choice)
 	const c = await newUser(srv.base, "Cal");
 	const d = await newUser(srv.base, "Dee");
 	await d.patch<"PATCH /api/users/me">("/api/users/me", { privacyEmail: "contacts" });
@@ -96,7 +111,9 @@ test("contacts-only privacy: being added by someone does not make them your cont
 	assert.equal((await seenByCal())?.email, null);
 	const sd = await d.socket().ready;
 	ok(await sd.request("message:send", { conversationId: conv(cd), text: "hi Cal" }));
-	assert.equal((await seenByCal())?.email, d.email);
+	assert.equal((await seenByCal())?.email, null, "Dee answered, but never saved Cal");
+	await d.post<"POST /api/contacts">("/api/contacts", { username: c.username });
+	assert.equal((await seenByCal())?.email, d.email, "now she has");
 
 	// new accounts share their email with contacts only
 	const e = await newUser(srv.base, "Eve");
@@ -142,7 +159,7 @@ test("clear chat for both; contact removal; message to someone who removed you r
 test("profile updates reach contacts (privacy applied); account deletion", async () => {
 	const a = await newUser(srv.base, "Vic");
 	const b = await newUser(srv.base, "Wes");
-	await befriend(a, b);
+	await writeFirst(a, await befriend(a, b));
 	const sb = await b.socket().ready;
 	await a.patch<"PATCH /api/users/me">("/api/users/me", { privacyEmail: "nobody" });
 	const upd = await sb.waitFor("user:updated");
@@ -183,12 +200,12 @@ test("the database itself keeps one row per person in a list", async () => {
 	const add = () => a.post<"POST /api/contacts">("/api/contacts", { username: b.username });
 	const [r1, r2] = await Promise.all([add(), add()]);
 	assert.deepEqual([r1.status, r2.status].sort(), [201, 409]);
-	type Row = { conversationId: number };
-	const rows = await a.db<Row[]>("contact", "findMany", { where: { ownerId: a.me.id, contactId: b.me.id } });
+	const rows = await a.db<unknown[]>("contact", "findMany", { where: { ownerId: a.me.id, contactId: b.me.id } });
 	assert.equal(rows.length, 1);
 	// and a second row cannot be written even bypassing the app
-	await assert.rejects(a.db("contact", "create", { data: { ownerId: a.me.id, contactId: b.me.id, conversationId: rows[0]!.conversationId } }), /Unique constraint/);
-	// one Saved Messages per user, too
-	const saved = await a.db<Row>("contact", "findFirst", { where: { ownerId: a.me.id, isSaved: true } });
-	await assert.rejects(a.db("contact", "create", { data: { ownerId: a.me.id, contactId: a.me.id, conversationId: saved.conversationId, isSaved: true } }), /Unique constraint/);
+	await assert.rejects(a.db("contact", "create", { data: { ownerId: a.me.id, contactId: b.me.id } }), /Unique constraint/);
+	// one direct chat per pair, one Saved Messages per user, too
+	const pair = a.me.id < b.me.id ? `${a.me.id}:${b.me.id}` : `${b.me.id}:${a.me.id}`;
+	await assert.rejects(a.db("conversation", "create", { data: { type: "direct", pairKey: pair } }), /Unique constraint/);
+	await assert.rejects(a.db("conversation", "create", { data: { type: "saved", pairKey: `saved:${a.me.id}` } }), /Unique constraint/);
 });

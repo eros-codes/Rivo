@@ -5,6 +5,8 @@ import { getCache, removeFromCache, applyWire, insertPinned, updateExisting } fr
 import {
 	displayName,
 	getRow,
+	isChannel,
+	isGroup,
 	patchPerson,
 	patchRow,
 	previewText,
@@ -20,19 +22,30 @@ import { on } from "./realtime";
 import { meId, patchMe } from "./session";
 import { loadPinned, refreshContacts, refreshRowSoon, settleOutbox } from "./sync";
 import { setTyping } from "./typing";
+import { ensureGroup, onChatGone, onGroupUpdated } from "./groups";
+import { memberName, memberOf } from "../state/groupModel";
 
 const pageVisible = () => document.visibilityState === "visible";
 const isViewing = (convId: number) => ui.get().openConvId === convId && pageVisible();
 
+/** Who wrote a message, for a group's preview ("Ann: …"); null in other chats. */
+function senderNameOf(convId: number, m: LiveMessage): string | null {
+	const row = getRow(convId);
+	// (a channel's posts are the channel's)
+	if (!isGroup(row) || isChannel(row)) return null;
+	return memberName(convId, m.senderId) || (row?.lastMessage?.senderId === m.senderId ? (row.lastMessage.senderName ?? "") : "");
+}
+
 /** A newer message becomes the chat's preview. */
 function previewWith(convId: number, m: LiveMessage): void {
+	const senderName = senderNameOf(convId, m);
 	patchRow(convId, (r) => {
 		const last = r.lastMessage;
 		const newer = !last || last.id === m.id || m.createdAt > last.createdAt || (m.createdAt === last.createdAt && m.id > last.id);
 		if (!newer) return {};
 		const at = r.conversation?.lastMessageAt;
 		return {
-			lastMessage: toPreview(m),
+			lastMessage: toPreview(m, senderName),
 			conversation: r.conversation ? { ...r.conversation, lastMessageAt: !at || m.createdAt > at ? m.createdAt : at } : r.conversation,
 		};
 	});
@@ -49,7 +62,7 @@ function previewAfterRemoval(convId: number, removed: Set<number>): void {
 	if (c && c.status === "ready" && !c.staleSince) {
 		const last = c.messages[c.messages.length - 1];
 		if (last) {
-			patchRow(convId, { lastMessage: toPreview(last) });
+			patchRow(convId, { lastMessage: toPreview(last, senderNameOf(convId, last)) });
 			return;
 		}
 		if (!c.hasMore) {
@@ -141,6 +154,8 @@ function onNew(m: ServerEvents["message:new"]): void {
 	}
 	const me = meId();
 	const mine = m.senderId === me;
+	// someone in a group this device does not know yet: its people are loaded (their names)
+	if (isGroup(row) && !isChannel(row) && !mine && !memberOf(convId, m.senderId)) ensureGroup(convId, true);
 	// a list loaded just now may already include (and count) this message
 	const counted = !!row.lastMessage && row.lastMessage.id >= m.id;
 	updateExisting(convId, (c) => applyWire(c, [m]));
@@ -150,7 +165,7 @@ function onNew(m: ServerEvents["message:new"]): void {
 	if (!mine && !counted && !isViewing(convId)) patchRow(convId, (r) => ({ unreadCount: r.unreadCount + 1 }));
 
 	if (!mine && pageVisible() && ui.get().openConvId !== convId && !row.isMuted && !row.isSaved) {
-		notify({ conversationId: convId, title: displayName(row), text: previewText(m, me), messageId: m.id });
+		notify({ conversationId: convId, title: displayName(row), text: previewText({ ...m, senderName: senderNameOf(convId, m) }, me, isChannel(row)), messageId: m.id });
 	}
 }
 
@@ -169,7 +184,9 @@ function onDeleted(d: ServerEvents["message:deleted"]): void {
 	const known = getCache(d.conversationId)?.messages.find((m) => m.id === d.messageId);
 	const fromOther = d.senderId !== meId();
 	const wasUnseen = known ? !known.isSeen : !d.isSeen;
-	if (row && fromOther && wasUnseen && row.unreadCount > 0) patchRow(d.conversationId, (r) => ({ unreadCount: Math.max(0, r.unreadCount - 1) }));
+	// (in a group "seen" is by anyone: whether this user had read it, the server knows)
+	if (isGroup(row)) refreshRowSoon(d.conversationId);
+	else if (row && fromOther && wasUnseen && row.unreadCount > 0) patchRow(d.conversationId, (r) => ({ unreadCount: Math.max(0, r.unreadCount - 1) }));
 	removeMessages(d.conversationId, [d.messageId]);
 }
 
@@ -223,7 +240,7 @@ function onReaction(d: ServerEvents["reaction:updated"]): void {
 	notify({
 		conversationId: d.conversationId,
 		title: displayName(row),
-		text: `${displayName(row) || "Someone"} reacted ${d.emoji} to your message`,
+		text: `${(isGroup(row) ? memberName(d.conversationId, d.actorId) : displayName(row)) || "Someone"} reacted ${d.emoji} to your message`,
 		messageId: d.messageId,
 	});
 }
@@ -240,6 +257,7 @@ function onSeen(d: ServerEvents["message:seen"]): void {
 		lastMessage: r.lastMessage && ids.has(r.lastMessage.id) ? { ...r.lastMessage, isSeen: true } : r.lastMessage,
 		// read on another device of this user
 		unreadCount: byMe ? Math.max(0, r.unreadCount - d.messageIds.length) : r.unreadCount,
+		lastReadId: byMe ? Math.max(r.lastReadId, ...d.messageIds) : r.lastReadId,
 	}));
 }
 
@@ -286,11 +304,13 @@ export function installEventHandlers(): void {
 	on("reaction:updated", onReaction);
 	on("message:seen", onSeen);
 	on("message:capsule:opened", onCapsuleOpened);
-	on("typing:start", (d) => setTyping(d.conversationId, true));
+	on("typing:start", (d) => setTyping(d.conversationId, true, d.userId));
 	on("typing:stop", (d) => setTyping(d.conversationId, false));
 	on("user:online", (d) => patchPerson(d.userId, { isOnline: true }));
 	on("user:offline", (d) => patchPerson(d.userId, { isOnline: false, lastSeen: d.lastSeen }));
 	on("user:updated", onUserUpdated);
 	on("contact:upsert", onContactUpsert);
 	on("contact:removed", onContactRemoved);
+	on("chat:gone", onChatGone);
+	on("group:updated", onGroupUpdated);
 }

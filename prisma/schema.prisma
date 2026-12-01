@@ -30,6 +30,10 @@ model User {
   privacyOnline  String @default("everyone")
   privacyEmail   String @default("contacts")
   privacyProfile String @default("everyone")
+  /// who may start a direct chat with this user: "everyone" | "contacts"
+  privacyMessages String @default("everyone")
+  /// who may put this user in a group: "everyone" | "contacts" (the others send an invite link)
+  privacyGroups  String @default("everyone")
   passwordChangedAt DateTime?
   isDeleted      Boolean  @default(false)
   passwordHash String
@@ -42,6 +46,9 @@ model User {
   pushSubscriptions PushSubscription[]
   conversations  ConversationMember[]
   reactions      MessageReaction[]
+  receipts       MessageReceipt[]
+  blocking       Block[] @relation("blocker")
+  blockedBy      Block[] @relation("blocked")
   passwordResets PasswordResetToken[]
   sessions       Session[]
 }
@@ -90,52 +97,121 @@ model EmailVerification {
   @@index([expiresAt])
 }
 
+// The address book: a person this user saved, under a name they chose. It
+// says nothing about chats (a chat's place in a list is its member row).
 model Contact {
-  id             Int          @id @default(autoincrement())
-  owner          User         @relation("owner", fields: [ownerId], references: [id])
-  ownerId        Int
-  contact        User         @relation("contact", fields: [contactId], references: [id])
-  contactId      Int
-  nickname       String?
-  isPinned       Boolean      @default(false)
-  pinOrder       Int?
-  isMuted        Boolean      @default(false)
-  isBlocked      Boolean      @default(false)
-  isArchived     Boolean      @default(false)
-  isSaved        Boolean      @default(false)
-  // false for a row the server made on its own (the other person added this
-  // user, or wrote after being removed) until the owner writes in the chat
-  // or names the person: only then do they count as "my contacts" for the
-  // privacy settings
-  addedByOwner   Boolean      @default(true)
-  unreadCount    Int          @default(0)
-  conversation   Conversation @relation(fields: [conversationId], references: [id])
-  conversationId Int
-  // a person is in someone's list once; one Saved Messages per user (its
-  // row names the owner themselves)
-  @@unique([ownerId, contactId, isSaved])
-  @@index([conversationId])
-  @@index([ownerId])
+  id        Int      @id @default(autoincrement())
+  owner     User     @relation("owner", fields: [ownerId], references: [id])
+  ownerId   Int
+  contact   User     @relation("contact", fields: [contactId], references: [id])
+  contactId Int
+  nickname  String?
+  createdAt DateTime @default(now())
+  @@unique([ownerId, contactId])
+  @@index([contactId])
 }
 
+// What a chat is (docs/CONVERSATIONS-V2.md).
 model Conversation {
-  id            Int                  @id @default(autoincrement())
-  createdAt     DateTime             @default(now())
-  lastMessageAt DateTime?
-  members       ConversationMember[]
-  messages      Message[]
-  contacts      Contact[]
-  attachments   Attachment[]
+  id             Int                  @id @default(autoincrement())
+  /// "direct" | "group" | "channel" | "saved"
+  type           String               @default("direct")
+  /// group / channel only
+  title          String?
+  about          String?
+  photo          String?
+  /// a public @name (groups and channels that choose one)
+  username       String?              @unique
+  /// group only: whoever joins sees the messages from before they joined
+  historyVisible Boolean              @default(true)
+  /// group only: members (not only admins) may add people
+  membersCanAdd  Boolean              @default(true)
+  /// group / channel: the secret part of its invite link (/+token); null: no link
+  inviteToken    String?              @unique
+  /// channel only: a post shows the name of the admin who wrote it
+  signMessages   Boolean              @default(false)
+  createdById    Int?
+  createdAt      DateTime             @default(now())
+  lastMessageAt  DateTime?
+  /// direct: "smallerId:largerId" (one direct chat per pair); saved: "saved:userId" (one per user) — kept by the database
+  pairKey        String?              @unique
+  members        ConversationMember[]
+  messages       Message[]
+  attachments    Attachment[]
 }
 
+// A person's place in a chat: their role, and their chat list (pin, mute,
+// archive, hidden, how far they have read).
 model ConversationMember {
   id             Int          @id @default(autoincrement())
   user           User         @relation(fields: [userId], references: [id])
   userId         Int
   conversation   Conversation @relation(fields: [conversationId], references: [id])
   conversationId Int
+  /// "owner" | "admin" | "member" | "subscriber"
+  role           String       @default("member")
+  /// an admin's rights: "info" | "messages" | "members" | "pin" | "admins" (an owner has all)
+  rights         String[]     @default([])
+  /// removed by an admin: the invite link does not bring them back (adding them again does)
+  banned         Boolean      @default(false)
+  joinedAt       DateTime     @default(now())
+  /// the first message this member may see (0: all of it)
+  visibleFromId  Int          @default(0)
+  /// left / removed: no longer in it (the row stays for receipts)
+  leftAt         DateTime?
+  isPinned       Boolean      @default(false)
+  pinOrder       Int?
+  isMuted        Boolean      @default(false)
+  isArchived     Boolean      @default(false)
+  /// a direct chat taken off this member's list until a new message arrives
+  isHidden       Boolean      @default(false)
+  /// the newest message this member has read (unread: newer ones, not theirs)
+  lastReadId     Int          @default(0)
+  lastReadAt     DateTime?
+  /// moves with lastReadId: how other devices catch up after being offline
+  readChangedAt  DateTime     @default(now())
   @@unique([conversationId, userId])
   @@index([conversationId])
+  @@index([userId])
+  @@index([conversationId, readChangedAt])
+}
+
+// Anyone can block anyone, contact or not.
+model Block {
+  blocker   User     @relation("blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blockerId Int
+  blocked   User     @relation("blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+  blockedId Int
+  createdAt DateTime @default(now())
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+}
+
+// What one person did with one message: seen (with its time, in chats of up
+// to 100 members, for 7 days), listened to / a one-time file opened. (A time
+// capsule opens for everyone at once, when its time comes: Message.openedAt.)
+model MessageReceipt {
+  message        Message   @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  messageId      Int
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         Int
+  /// the message's chat (copied: "what changed in this chat since…" without a join)
+  conversationId Int
+  seenAt         DateTime?
+  playedAt       DateTime?
+  updatedAt      DateTime  @updatedAt
+  @@id([messageId, userId])
+  @@index([conversationId, updatedAt])
+  @@index([userId])
+}
+
+// Someone saw a channel post (each person counts once in Message.views).
+model MessageView {
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  messageId Int
+  userId    Int
+  createdAt DateTime @default(now())
+  @@id([messageId, userId])
 }
 
 model Message {
@@ -151,7 +227,6 @@ model Message {
   auth_tag       String?
   wrapped_dek    String?
   key_id         String?
-  isSeen         Boolean      @default(false)
   isEdited       Boolean      @default(false)
   isPinned       Boolean      @default(false)
   isDeleted      Boolean      @default(false)
@@ -162,12 +237,14 @@ model Message {
   // what it is: "text" | "voice" | "image" | "video" | "file" | "audio"
   // (the text, if any, is its caption)
   kind           String       @default("text")
-  // a voice message was listened to (by the other person)
-  playedAt       DateTime?
   attachments    Attachment[]
   // id the sending device gave the message, so a retried send is stored once
   clientId       String?
   replyToId      Int?
+  /// a channel post: the admin's name, when the channel signs its posts
+  signature      String?
+  /// a channel post: how many people have seen it (each once: MessageView)
+  views          Int          @default(0)
   replyToName    String?
   // the quoted / forwarded text, sealed with this message's own DEK
   replyToText    String?
@@ -178,6 +255,8 @@ model Message {
   // so a client can ask for "what changed since" after being offline
   updatedAt      DateTime     @updatedAt
   reactions      MessageReaction[]
+  receipts       MessageReceipt[]
+  viewers        MessageView[]
   @@unique([senderId, clientId])
   @@index([conversationId])
   // pages of a chat (newest first, by time then id)
@@ -186,6 +265,8 @@ model Message {
   @@index([isTimeCapsule, scheduledFor])
   // changes of a chat since a moment (sync after a reconnect)
   @@index([conversationId, updatedAt])
+  // unread counts: messages of a chat after a member's lastReadId
+  @@index([conversationId, id])
 }
 
 // A file sent in a chat (a voice message, a picture, a video, any file, a

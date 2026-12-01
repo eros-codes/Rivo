@@ -79,7 +79,7 @@ These old files/folders are no longer used and should be deleted:
 | `npm run test:integration` | Manual test against a running server |
 | `npm run loadtest` | Many people chatting at once on a test server, measured: how long messages take to arrive, what fails, the server's CPU and memory (section 7 → Load test; not part of `npm test`) |
 | `npm run db:check` | Before migrating: the duplicate rows that the integrity migration will clean up |
-| `npm run db:seed` | Test data (`-- --wipe`: deletes everything first; local database only) |
+| `npm run db:seed` | Regenerates the Prisma client, then adds test data (`-- --wipe`: deletes everything first; local database only) |
 | `npm run db:backup` / `db:restore` | Backup and restore (section 9) |
 | `npm run gen-kek` / `check-kek` | Generate the message key / check the keys in `.env` (or Vault) |
 | `npm run gen-vapid` / `check-vapid` | Generate / check the push keys |
@@ -219,6 +219,7 @@ against a schema from `shared/schemas/`:
 | `auth.ts` | Email code, sign-up, login, logout, forgot password |
 | `account.ts` | Profile, password, account deletion, people search, devices, push |
 | `contacts.ts` / `conversations.ts` | Contact list, chat pages, changes, clearing a chat |
+| `groups.ts` | Making a group, changing it, adding people, roles and rights, its invite link |
 
 - **One place for checking:** `server/http/validate.ts` → `check(schema, input)` (for
   sockets) and `parse(res, schema, input)` (for routes: if the input is bad, it responds with `400 { error }`
@@ -352,6 +353,24 @@ Each message carries a random `clientId` (22 characters) from the client, and `(
 is unique in the database. If the send response is lost and the client sends again, no duplicate
 message is created and the existing message is returned — or, if it was deleted in the meantime, its tombstone
 (for the sender only, with `clientId`) so the client can drop the pending message.
+
+### Formatting and @-suggestions in the text
+
+A message's text is stored as typed; marks in it are read when it is drawn
+(`shared/format.ts`): `**bold**`, `__italic__`,
+`~~strikethrough~~`, `` `monospace` `` and `||spoiler||` (hidden under a
+shimmer until tapped). A mark counts only before and after a word and when
+its pair follows, so an address or a username with `__` in it stays as it is,
+and nothing inside monospace is read. Previews, quotes and notifications show
+the text without its marks, a spoiler as `▒▒▒`. In the message box, selected
+text gets a bar above it (B, I, S, </>, ▒) and the keys Ctrl/⌘ + B, I,
+Shift+X, E, Shift+P; pressing one again on marked text takes the marks off.
+In a group, typing `@` suggests its people (by username or a word of their
+name; ↑ ↓ to choose, Enter or Tab to put it in, Escape to close).
+
+A channel's post counts a view when it is on the reader's screen (scrolled
+to, old ones too: `messages:viewed`, at most 100 ids at a time), each person
+once (`MessageView`); the posts it counted show one more view at once.
 
 ### Reply and forward from the message itself
 
@@ -647,7 +666,11 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
     loudness over an ~11 ms window) rising past 1.35 times its own last second's average — taken as it rises, not at its top, so the
     light comes within a frame or two of the hit — at most one per 280 ms. The time, seeking, previous / next. It folds again in the next chat, or with Escape;
   - when a song ends, the next song of that chat plays; the phone's lock screen shows it (Media
-    Session); its recipient playing it marks it listened, like a voice message.
+    Session; let go when it is stopped); its recipient playing it marks it listened, like a voice
+    message (once it really plays). Its cover is held in the picture cache while it plays, so
+    however many pictures come after it, the bar and the lock screen never show a dropped one.
+- **One sound at a time** (`services/sound.ts`): a song, a voice message or a video, whichever
+  starts playing pauses whichever had the speaker.
 - **Voice messages**: the microphone button (beside the paperclip when the box is empty) records
   at once; a bar over the box shows the time and the sound's loudness, with Cancel and Send. At 10
   minutes it stops and sends by itself; a tap shorter than a moment sends nothing. It is recorded as
@@ -656,6 +679,11 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
   time, the waveform fills, a tap on it seeks, 1× / 1.5× / 2×. Its recipient playing it is "listened"
   (`POST /api/messages/:id/played`): the sender's dot goes. A one-time voice message plays once.
   Holding Send first makes it one-time or a capsule, like anything else.
+- **Memory**: what is downloaded is kept as `blob:` URLs in two caches — 60 pictures (posters
+  included) and 30 sounds — the oldest dropped (and revoked) first; a copy this device sent becomes
+  the message's own (no download), and one that is not needed (already there, or its message deleted
+  meanwhile) is revoked. An album's photos opened one after another are shown in the order asked:
+  one still loading when the next was asked for, or the viewer closed, is not shown when it arrives.
 - **Safety**: what comes back is only ever shown as a picture (an `<img>` from a `blob:` of type
   `image/jpeg`), played as a sound (an `<audio>` from a `blob:` of an `audio/…` type; CSP `media-src 'self' blob:`) or saved as a download (a `blob:` of type `application/octet-stream`). A file is never
   opened in the page: a `blob:` URL has this site's origin, and an HTML "file" opened from one would
@@ -908,9 +936,9 @@ Three suites, all in the repo, all **TypeScript**, and all run on every push to 
 
 | Suite | Where | What | Requires |
 |---|---|---|---|
-| **unit** | `tests/unit/*.test.ts` | Pure client logic: merging messages, chat placement and order, previews, a contact list that does not wipe out live changes, multi-tab outbox, links (and that `javascript:` never becomes a link), accent color; a song's tags read from its file (ID3v2), and nothing from anything else; and the input schemas (`shared/schemas`: what is accepted, in what form, and with what message a bad input is answered) — 37 tests | Nothing (a few seconds) |
-| **api** | `tests/api/*.test.ts` | The real server on a test database: sessions, CSRF, devices, password, sign-up, contacts and privacy, idempotent sending, seen, sync, delete/forward, capsules, one-time messages, rate limits, push, health, security headers, profile picture upload (real multer and sharp: the server's own JPEG, deletion of the previous picture, rejection of anything else with its reason), **actually sending email over SMTP** (to a small SMTP server inside the test), database constraints, bad inputs through both paths (socket and REST) that are rejected with the schema's message and change nothing; a page that reaches back to a message (`until`); attachments (an upload in pieces resumed after a wrong offset, the file whole and in ranges, encrypted on disk, who may read it, a closed capsule, the limits and bad pieces, a picture re-encoded upright without its metadata, a fake picture refused, a missing file 410, a changed or cut file never served, a full disk 507, unsent uploads cleaned up; files in messages: a voice message with its details, one upload per message, a retry, someone else's or an unfinished upload refused, a quote of a file, played once by its recipient, a forward as a copy of its own, deletion and clearing removing files, a one-time picture used up only when opened and gone when its reader leaves, a capsule with a file that looks like any capsule, a deleted account's files; a video's limits, its poster re-encoded and encrypted, hidden from a one-time video's recipient, copied with a forward, removed with it; an album: only photos and videos, never one-time, in order, a retry, forwarded and deleted whole) and the chunk format itself; and the `server/scripts` tools (key rotation from start to finish with separate `t1`→`t2` keys that only moves the test's own messages and an attachment's key, reading all messages, `test:enc`, `check-kek`), one account per mailbox (Gmail's dots and `+`), and a live connection that answers only to the login that opened it (its `sid` alone, another login's cookie or another site's Origin are refused) — 65 tests | `TEST_DATABASE_URL` |
-| **e2e** | `tests/e2e/*.spec.ts` | The built app in Chromium — 48 tests in seven files: `media` (an album: three picked and one dropped onto the chat, one message in rows, the viewer's way through it; a song: tags and cover read on the device, the card, played with a tap on the message (its button gone, the artist beside the title, the progress line; paused and played again from its cover), the bar under the header with a moving equalizer, pulled down to its cover over its smoked background, which lights up on the beat, listened for its sender, playing on in another chat, stopped; a video: poster and length taken on the device, shown on the other side, played streaming, a one-time one only its cover; a voice message: recorded with a pretend microphone, cancelled once, sent with its waveform, played on the other side, "listened" for its sender; a photo with a caption and a file: picked, uploaded, shown and opened on the other side, saved under a clean name, no EXIF reaching the server; a one-time photo: only its cover until tapped, no Save, "Opened" on both sides, gone when its reader leaves), `auth` (sign-up with a code and per-field errors, a sign-up whose answer is lost on the way, wrong code, wrong password, forgot password all the way to logging in with the new password, landing), `chat` (live two-person chat, older pages back to the first message, reactions and pins, forwarding, multi-select, the banner for a message in another chat, **internet disconnect and reconnect**, the send queue after a refresh, sending faster than the cap, online / last seen in the header and the count of new messages on the down button, a chat that keeps writing not holding another chat's banner back, the newest message staying clear of a growing message box), `features` (one-time messages, capsules, the pinned list, the pinned bar reaching a message far above what is loaded in one request, All contacts, Undo of contact deletion, blocking), `panels` (settings, devices, password change, adding a contact, contact profile and archive, search, profile picture, account deletion), `phone` (pages and Back, long-press and swipe with a finger), `ui` (toast over a dialog, keyboard) | `TEST_DATABASE_URL` + `npm run build` |
+| **unit** | `tests/unit/*.test.ts` | Pure client logic: merging messages, chat placement and order, previews, a contact list that does not wipe out live changes, multi-tab outbox, links (and that `javascript:` never becomes a link), accent color; a song's tags read from its file (ID3v2), and nothing from anything else; and the input schemas (`shared/schemas`: what is accepted, in what form, and with what message a bad input is answered) — 44 tests | Nothing (a few seconds) |
+| **api** | `tests/api/*.test.ts` | The real server on a test database: sessions, CSRF, devices, password, sign-up, contacts and privacy, idempotent sending, seen, sync, delete/forward, capsules, one-time messages, rate limits, push, health, security headers, profile picture upload (real multer and sharp: the server's own JPEG, deletion of the previous picture, rejection of anything else with its reason), **actually sending email over SMTP** (to a small SMTP server inside the test), database constraints, the Conversations v2 migrations (on a database with the old schema built from the migration files: every case, a duplicate pair merged, the address book kept, `db:check` before; the second refusing a mismatch and changing nothing), the server on the new tables (a chat in both lists, the read pointer and what it leaves unread, listened-to per person, catching up after being offline, someone who left, history from a message on), seen times pruned after a week, bad inputs through both paths (socket and REST) that are rejected with the schema's message and change nothing; a page that reaches back to a message (`until`); attachments (an upload in pieces resumed after a wrong offset, the file whole and in ranges, encrypted on disk, who may read it, a closed capsule, the limits and bad pieces, a picture re-encoded upright without its metadata, a fake picture refused, a missing file 410, a changed or cut file never served, a full disk 507, unsent uploads cleaned up; files in messages: a voice message with its details, one upload per message, a retry, someone else's or an unfinished upload refused, a quote of a file, played once by its recipient, a forward as a copy of its own, deletion and clearing removing files, a one-time picture used up only when opened and gone when its reader leaves, a capsule with a file that looks like any capsule, a deleted account's files; a video's limits, its poster re-encoded and encrypted, hidden from a one-time video's recipient, copied with a forward, removed with it; an album: only photos and videos, never one-time, in order, a retry, forwarded and deleted whole) and the chunk format itself; and the `server/scripts` tools (key rotation from start to finish with separate `t1`→`t2` keys that only moves the test's own messages and an attachment's key, reading all messages, `test:enc`, `check-kek`), one account per mailbox (Gmail's dots and `+`), a live connection that answers only to the login that opened it (its `sid` alone, another login's cookie or another site's Origin are refused), people by username (search, profiles, contacts-only, blocking), and groups (made with who may be put in them, talking in one, roles and rights, someone removed, the invite link and hidden history, leaving and handing on, the list's order, who saw a message), and channels (only admins post, its room, signatures, views once per person, public names found and joined, a forward naming the channel, views on scroll) — 87 tests | `TEST_DATABASE_URL` |
+| **e2e** | `tests/e2e/*.spec.ts` | The built app in Chromium — 55 tests in eleven files: `media` (an album: three picked and one dropped onto the chat, one message in rows, the viewer's way through it; a song: tags and cover read on the device, the card, played with a tap on the message (its button gone, the artist beside the title, the progress line; paused and played again from its cover), the bar under the header with a moving equalizer, pulled down to its cover over its smoked background, which lights up on the beat, listened for its sender, playing on in another chat, stopped; a video: poster and length taken on the device, shown on the other side, played streaming, a one-time one only its cover; a voice message: recorded with a pretend microphone, cancelled once, sent with its waveform, played on the other side, "listened" for its sender; a photo with a caption and a file: picked, uploaded, shown and opened on the other side, saved under a clean name, no EXIF reaching the server; a one-time photo: only its cover until tapped, no Save, "Opened" on both sides, gone when its reader leaves), `auth` (sign-up with a code and per-field errors, a sign-up whose answer is lost on the way, wrong code, wrong password, forgot password all the way to logging in with the new password, landing), `chat` (live two-person chat, older pages back to the first message, reactions and pins, forwarding, multi-select, the banner for a message in another chat, **internet disconnect and reconnect**, the send queue after a refresh, sending faster than the cap, online / last seen in the header and the count of new messages on the down button, a chat that keeps writing not holding another chat's banner back, the newest message staying clear of a growing message box), `features` (one-time messages, capsules, the pinned list, the pinned bar reaching a message far above what is loaded in one request, All contacts, Undo of contact deletion, blocking), `panels` (settings, devices, password change, adding a contact, contact profile and archive, search, profile picture, account deletion), `phone` (pages and Back, long-press and swipe with a finger), `people` (an @username opening a profile, Message starting a chat that reaches the other side with its first message, the bar to add or block someone not saved, a `/@username` link, people found by search, blocking from a profile, "Who can message me" set to contacts), `covers` (a wide and a tall song cover: kept as sent, filling the card, the bar and the open player without being stretched), `channels` (made from the menu, subscribers only read and mute, found by search and by /@name, signed posts, views), `groups` (made from the menu, names on messages, who saw a message, @-suggestions, formatted text and the formatting bar, the info page, someone removed, joining by link, leaving; who may add one to groups), `ui` (toast over a dialog, keyboard) | `TEST_DATABASE_URL` + `npm run build` |
 
 ### Running locally
 
@@ -1174,6 +1202,55 @@ Existing duplicate rows are cleaned up before the constraint is created (**no me
 a duplicate member is removed; an extra Saved Messages is merged, along with its messages, into the oldest one; of two rows for the same
 person, the one whose chat was used most recently is kept (the other chat's messages stay on the server).
 `npm run db:check` before migrating shows exactly what (if anything) will be cleaned up.
+
+### Conversations v2
+
+The foundation for groups, channels, chats with people who are not contacts
+and "who saw it, when" — the design, the decisions behind it and the steps
+are in `docs/CONVERSATIONS-V2.md` (in Persian: `CONVERSATIONS-V2.fa.md`).
+
+| Where | What |
+|---|---|
+| `Conversation` | `type` (direct / group / channel / saved), title, about, photo, a public `username`, `historyVisible`, `pairKey` (one direct chat per pair, one Saved Messages per user: a unique index) |
+| `ConversationMember` | a person's place — `role`, `joinedAt`, `visibleFromId`, `leftAt` — and their chat list: pin, mute, archive, `isHidden`; how far they have read: `lastReadId` (unread = newer messages not theirs, counted, up to 1000), `readChangedAt` |
+| `Contact` | the address book only: a person the owner saved, and the name they chose |
+| `Block` | anyone blocks anyone |
+| `MessageReceipt` | per person: seen (with its time, chats ≤ 100 members, kept a week), listened to / a one-time file opened |
+| `User.privacyMessages` / `privacyGroups` | who may start a direct chat / put one in a group (everyone / contacts) |
+| groups | `Conversation.membersCanAdd`, `inviteToken` (the `/+token` link); `ConversationMember.rights` (an admin's), `banned` (removed by an admin) |
+| channels | `Conversation.username` (a public @name), `signMessages`; `Message.signature`, `views` and `MessageView` (each person once); live events to the room `channel:<id>` |
+
+The chat list (`GET /api/contacts`, `ContactRow`) is the user's member rows
+in direct chats, groups (`type: "group"`, `group`, `contact: null`) and
+Saved Messages; a row's `id` is its member row's. Groups have their own
+routes (`server/routes/groups.ts`, `services/groups.ts`; who may do what:
+`shared/groups.ts`) and lines about themselves (messages of kind
+`"service"`); see `docs/CONVERSATIONS-V2.md` §10. "Seen" and "listened to" on a message are worked out when it
+is read (`withReadState` in `server/services/conversations.ts`: the type of
+a stored message requires them, so none reaches the wire without). Someone
+who left is out of every check (`isMember` reads `leftAt`); a member sees
+only messages from `visibleFromId` on (pages, changes, pins, search, files,
+unread).
+
+Two migrations move today's data: the first adds the tables and fills them
+(two direct chats for the same pair merged into the one used last, no
+message deleted); the second compares old and new inside the database, stops
+if anything differs, and drops the old columns. Each is one transaction.
+
+---|---|
+| `Conversation` | `type` (direct / group / channel / saved), title, about, photo, a public `username`, `historyVisible`, `pairKey` (one direct chat per pair, a unique index) |
+| `ConversationMember` | a person's place: `role`, `joinedAt`, `visibleFromId`, `leftAt`; their list: pin, mute, archive, `isHidden`; how far they have read: `lastReadId` (unread = newer messages not theirs, counted), `readChangedAt` |
+| `Block` | anyone blocks anyone |
+| `MessageReceipt` | per person: seen (with its time, chats ≤ 100 members, a week), played, opened |
+| `User.privacyMessages` | who may start a direct chat (everyone / contacts) |
+
+The migration merges two direct chats for the same pair into the one used
+last (no message deleted), copies each person's pin, mute and archive from
+their contact row, sets `lastReadId` from what they had seen, receipts from
+`playedAt` / `openedAt`, blocks from `isBlocked`. From then on every write is
+mirrored (`server/services/conversationsV2.ts`); `npm run db:check -- --v2`
+compares the two and must find no difference. Step 1b moves the reads over
+and drops the old columns.
 
 ---
 

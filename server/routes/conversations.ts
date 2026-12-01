@@ -7,6 +7,7 @@ import { check, parse } from "../http/validate.ts";
 import { decryptBody, isCapsuleLocked, loadReplySenders, MESSAGE_INCLUDE, serializeMessage, unavailableMessage } from "../utils/messageView.ts";
 import { isMember } from "../services/caches.ts";
 import { clearConversation, statusFor } from "../services/messages.ts";
+import { withReadState } from "../services/conversations.ts";
 import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { log } from "../utils/logger.ts";
 import { messageOf } from "../utils/errors.ts";
@@ -49,9 +50,16 @@ async function reachBackTo(convId: number, base: Prisma.MessageWhereInput, until
 	return Math.min(MAX_UNTIL, Math.max(limit, fromIt + (before % limit)));
 }
 
+/** The first message `userId` may see in a chat (0: all of it; a group can hide its history from people who join later). */
+async function visibleFrom(convId: number, userId: number): Promise<number> {
+	const m = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: convId, userId } }, select: { visibleFromId: true } });
+	return m?.visibleFromId ?? 0;
+}
+
 /** Messages older than (before, beforeId), newest first then reversed. */
 async function loadPage(convId: number, viewerId: number, { limit, before, beforeId, until }: PageQuery): Promise<{ messages: WireMessage[]; hasMore: boolean }> {
-	const where: Prisma.MessageWhereInput = { conversationId: convId, isDeleted: false };
+	const from = await visibleFrom(convId, viewerId);
+	const where: Prisma.MessageWhereInput = { conversationId: convId, isDeleted: false, ...(from ? { id: { gte: from } } : {}) };
 	if (before && beforeId) where.OR = [{ createdAt: { lt: before } }, { createdAt: before, id: { lt: beforeId } }];
 	else if (before) where.createdAt = { lt: before };
 	const take = until ? await reachBackTo(convId, where, until, limit) : limit;
@@ -62,7 +70,7 @@ async function loadPage(convId: number, viewerId: number, { limit, before, befor
 		include: MESSAGE_INCLUDE,
 	});
 	const hasMore = rows.length > take;
-	const page = rows.slice(0, take).reverse();
+	const page = await withReadState(rows.slice(0, take).reverse());
 	const replySenders = await loadReplySenders(page);
 	const now = new Date();
 	const messages = page.map((m): WireMessage => {
@@ -124,13 +132,24 @@ router.get("/:id/changes", requireAuth, async (req, res) => {
 		const { since } = query;
 		const cursor = new Date().toISOString();
 		const { maxChanges, overlapMs } = config.sync;
-		const rows = await prisma.message.findMany({
-			where: { conversationId: convId, updatedAt: { gt: new Date(since.getTime() - overlapMs) } },
-			orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
-			take: maxChanges + 1,
-			include: MESSAGE_INCLUDE,
-		});
-		if (rows.length > maxChanges) return void reply(res, "GET /api/conversations/:id/changes", { reset: true, messages: [], cursor });
+		const after = new Date(since.getTime() - overlapMs);
+		const from = await visibleFrom(convId, req.userId);
+		const visible = from ? { id: { gte: from } } : {};
+		// messages that changed themselves, and those whose seen / listened-to changed
+		// (that is on the receipts now: docs/CONVERSATIONS-V2.md §4)
+		const [changed, receipts] = await Promise.all([
+			prisma.message.findMany({
+				where: { conversationId: convId, updatedAt: { gt: after }, ...visible },
+				orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+				take: maxChanges + 1,
+				include: MESSAGE_INCLUDE,
+			}),
+			prisma.messageReceipt.findMany({ where: { conversationId: convId, updatedAt: { gt: after } }, distinct: ["messageId"], select: { messageId: true }, take: maxChanges + 1 }),
+		]);
+		const more = receipts.map((r) => r.messageId).filter((id) => !changed.some((m) => m.id === id));
+		const extra = more.length ? await prisma.message.findMany({ where: { id: { in: more }, conversationId: convId, ...visible }, include: MESSAGE_INCLUDE }) : [];
+		if (changed.length + extra.length > maxChanges) return void reply(res, "GET /api/conversations/:id/changes", { reset: true, messages: [], cursor });
+		const rows = await withReadState([...changed, ...extra]);
 		const replySenders = await loadReplySenders(rows.filter((m) => !m.isDeleted));
 		const now = new Date();
 		const messages = rows.map((m) => serializeMessage(m, req.userId, { now, replySenders }));
@@ -143,8 +162,9 @@ router.get("/:id/changes", requireAuth, async (req, res) => {
 
 // ─── Pinned messages (oldest first) ───────────────────────────────────────
 async function pinnedOf(convId: number, viewerId: number): Promise<PinnedItem[]> {
+	const from = await visibleFrom(convId, viewerId);
 	const pinned = await prisma.message.findMany({
-		where: { conversationId: convId, isPinned: true, isDeleted: false },
+		where: { conversationId: convId, isPinned: true, isDeleted: false, ...(from ? { id: { gte: from } } : {}) },
 		orderBy: [{ createdAt: "asc" }, { id: "asc" }],
 		select: {
 			id: true,

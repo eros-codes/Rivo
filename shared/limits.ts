@@ -46,7 +46,7 @@ export const BATCH_MAX = 100;
 export const EMOJI_MAX_LENGTH = 16;
 
 /** Searching people by username: shorter is refused, longer too. */
-export const USER_SEARCH_MIN = 2;
+export const USER_SEARCH_MIN = 3;
 export const USER_SEARCH_MAX = 50;
 
 /** Searching messages: shorter finds nothing, longer is refused. */
@@ -56,3 +56,15 @@ export const MESSAGE_SEARCH_MAX = 100;
 /** A time capsule opens at least this long after it is sent, and within a year. */
 export const CAPSULE_MIN_DELAY_MS = 5 * 60_000;
 export const CAPSULE_MAX_DELAY_MS = 365 * 24 * 60 * 60_000;
+
+/** People in a group, its owner included. */
+export const GROUP_MEMBERS_MAX = 200;
+/** A group's title and its description. */
+export const GROUP_TITLE_MAX = 64;
+export const GROUP_ABOUT_MAX = 255;
+
+/** The secret part of a group's invite link (/+token). */
+export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,32}$/;
+
+/** What an admin may be allowed to do (an owner may do all of it); "post" is a channel's. */
+export const ADMIN_RIGHTS = ["info", "messages", "members", "pin", "admins", "post"] as const;

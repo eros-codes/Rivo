@@ -6,7 +6,8 @@ import type { LiveMessage, WireAttachment } from "../../shared/api/types";
 import { createStore } from "../../shared/lib/store";
 import { chats } from "../state/stores";
 import { showToast } from "./feedback";
-import { loadPoster, markPlayed, videoAddress } from "./media";
+import { holdPicture, letGoPicture, loadPoster, markPlayed, videoAddress } from "./media";
+import { claimSound, releaseSound } from "./sound";
 
 export interface Track {
 	messageId: number;
@@ -73,6 +74,9 @@ export function songNames(a: WireAttachment): { title: string; artist: string } 
 	return { title: a.meta.title || a.meta.name || "Untitled", artist: a.meta.artist || "Unknown artist" };
 }
 
+/** Pauses the song (when a voice message or a video starts). */
+const pauseForOther = () => audio?.pause();
+
 function element(): HTMLAudioElement {
 	if (audio) return audio;
 	const a = new Audio();
@@ -80,6 +84,7 @@ function element(): HTMLAudioElement {
 	a.ontimeupdate = () => music.set((s) => ({ ...s, position: a.currentTime * 1000 }));
 	a.ondurationchange = () => Number.isFinite(a.duration) && music.set((s) => ({ ...s, duration: a.duration * 1000 }));
 	a.onplay = () => {
+		claimSound(pauseForOther);
 		music.set((s) => ({ ...s, playing: true }));
 		startFrames();
 	};
@@ -277,6 +282,13 @@ function updateMediaSession(t: Track, cover: string | null): void {
 	}
 }
 
+/** the cache key of the playing song's cover, held while it plays */
+let heldCover: number | null = null;
+function letGoCover(): void {
+	if (heldCover !== null) letGoPicture(heldCover);
+	heldCover = null;
+}
+
 /** Plays a song message (from the start; the one playing just toggles). */
 export async function playSong(m: LiveMessage, meId: number | null): Promise<void> {
 	const a = m.attachment;
@@ -290,6 +302,7 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	}
 	const { title, artist } = songNames(a);
 	const track: Track = { messageId: m.id, conversationId: m.conversationId, attachment: a, title, artist, unplayedFromOther: m.senderId !== me && !m.playedAt };
+	letGoCover();
 	music.set((s) => ({ ...s, track, position: 0, duration: a.meta.durationMs ?? 0, cover: null }));
 	// (the bars and the beat learn the new song from its start)
 	floors.fill(Number.NaN);
@@ -300,16 +313,23 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	el.src = videoAddress(a);
 	connect(el);
 	updateMediaSession(track, null);
+	let played = true;
 	try {
 		await el.play();
 	} catch {
-		music.set((s) => ({ ...s, playing: false }));
+		played = false;
+		// (refused, or cut short by the next song: only this one's own state is touched)
+		if (music.get().track?.messageId === m.id) music.set((s) => ({ ...s, playing: false }));
 	}
-	if (track.unplayedFromOther) markPlayed(m.id);
+	// listened: only once it really played, and is still the one playing
+	if (played && track.unplayedFromOther && music.get().track?.messageId === m.id) markPlayed(m.id);
 	if (a.hasPoster) {
 		loadPoster(a)
 			.then((cover) => {
 				if (music.get().track?.messageId !== m.id) return;
+				// (kept while it plays: a cover dropped from the cache would be a broken picture)
+				holdPicture(-a.id);
+				heldCover = -a.id;
 				music.set((s) => ({ ...s, cover }));
 				updateMediaSession(track, cover);
 			})
@@ -375,6 +395,16 @@ export function setExpanded(expanded: boolean): void {
 
 /** Stops and takes the bar away. */
 export function stopMusic(): void {
+	letGoCover();
+	releaseSound(pauseForOther);
+	// (the lock screen lets it go too)
+	if ("mediaSession" in navigator) {
+		try {
+			navigator.mediaSession.metadata = null;
+		} catch {
+			/* not everywhere */
+		}
+	}
 	if (audio) {
 		audio.pause();
 		audio.removeAttribute("src");

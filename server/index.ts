@@ -14,10 +14,12 @@ import { cleanupSessions } from "./auth/sessions.ts";
 import { initSocket, userSockets, type RivoServer } from "./socket/index.ts";
 import { openDueCapsules } from "./jobs/openCapsules.ts";
 import { cleanupUploads } from "./jobs/cleanupUploads.ts";
+import { pruneReceipts } from "./services/conversations.ts";
 import authRoutes from "./routes/auth.ts";
 import sessionRoutes from "./routes/sessions.ts";
 import userRoutes from "./routes/users.ts";
 import contactRoutes from "./routes/contacts.ts";
+import groupRoutes from "./routes/groups.ts";
 import conversationRoutes from "./routes/conversations.ts";
 import messageRoutes from "./routes/messages.ts";
 import pushRoutes from "./routes/push.ts";
@@ -178,6 +180,7 @@ app.use("/api/auth", authAddressLimiter, authLimiter, authRoutes);
 app.use("/api/sessions", sessionRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/contacts", contactRoutes);
+app.use("/api/groups", groupRoutes);
 app.use("/api/conversations", conversationRoutes);
 app.use("/api/messages", messageRoutes);
 app.use("/api/push", pushRoutes);
@@ -205,6 +208,16 @@ const addSlash = (path: string): RequestHandler => (req, res, next) => (req.path
 app.get("/chat", addSlash("/chat/"));
 app.get("/auth", addSlash("/auth/"));
 app.get("/chat/", page("chat/index.html"));
+// someone's profile link (as t.me/username): the app opens their profile
+app.get("/@:username", (req, res, next) => {
+	const name = String(req.params.username ?? "");
+	if (!/^[A-Za-z0-9_]{3,30}$/.test(name)) return next();
+	res.redirect(302, `/chat/?u=${encodeURIComponent(name)}`);
+});
+// a group's invite link: rivo…/+token opens the app, which offers to join
+app.get(/^\/\+([A-Za-z0-9_-]{16,32})$/, (req, res) => {
+	res.redirect(302, `/chat/?join=${encodeURIComponent(String((req.params as Record<string, string>)[0] ?? ""))}`);
+});
 app.get("/auth/", page("auth/index.html"));
 app.get("/reset-password.html", page("reset-password.html"));
 
@@ -273,6 +286,10 @@ async function start() {
 	cleanupSessions();
 	timers.push(setInterval(() => cleanupUploads(), config.media.cleanupEveryMs));
 	cleanupUploads();
+	// "seen" times are kept for a week (docs/CONVERSATIONS-V2.md)
+	const prune = () => pruneReceipts().catch((e: unknown) => log.error("receipt pruning failed", messageOf(e) || e));
+	timers.push(setInterval(prune, 6 * 60 * 60 * 1000));
+	void prune();
 
 	httpServer.listen(config.port, "0.0.0.0", () => log.info(`Rivo server running on port ${config.port}`, { version: VERSION }));
 }

@@ -29,6 +29,8 @@ export function cachedMe(): Me | null {
 		privacyOnline: me.privacyOnline || "everyone",
 		privacyEmail: me.privacyEmail || "everyone",
 		privacyProfile: me.privacyProfile || "everyone",
+		privacyMessages: me.privacyMessages === "contacts" ? "contacts" : "everyone",
+		privacyGroups: me.privacyGroups === "contacts" ? "contacts" : "everyone",
 	};
 }
 

@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authApi, usersApi } from "../../../shared/api/endpoints";
 import { ApiError, errorText } from "../../../shared/api/http";
-import type { Me, Privacy } from "../../../shared/api/types";
+import type { Me, MessagePrivacy, Privacy } from "../../../shared/api/types";
 import { useIsDark, usePresence } from "../../../shared/lib/hooks";
 import { toJpegDataUrl } from "../../../shared/lib/images";
 import { useStore } from "../../../shared/lib/store";
@@ -22,7 +22,7 @@ import { useUi } from "../selectors";
 import { ResponsivePanel } from "./ResponsivePanel";
 import { PASSWORD_MAX_LENGTH as PASSWORD_MAX, PASSWORD_MIN_LENGTH as PASSWORD_MIN } from "../../../../shared/limits.ts";
 
-type Section = "accent" | "wallpaper" | "privacyOnline" | "privacyEmail" | "privacyProfile" | "password";
+type Section = "accent" | "wallpaper" | "privacyOnline" | "privacyEmail" | "privacyProfile" | "privacyMessages" | "privacyGroups" | "password";
 
 const PRIVACY_OPTIONS: { value: Privacy; label: string }[] = [
 	{ value: "everyone", label: "Everyone" },
@@ -210,6 +210,26 @@ function PrivacyPicker({ label, value, onPick }: { label: string; value: Privacy
 			))}
 		</div>
 	);
+}
+
+/** Who may start a chat with this user: everyone, or the people they saved. */
+const MESSAGE_OPTIONS: { value: MessagePrivacy; label: string }[] = [
+	{ value: "everyone", label: "Everyone" },
+	{ value: "contacts", label: "Contacts" },
+];
+
+/** "Who can message me" / "who can add me to groups": saved at once, put back if the server says no. */
+async function saveChoice(me: Me, key: "privacyMessages" | "privacyGroups", value: MessagePrivacy): Promise<void> {
+	const before = me[key];
+	if (before === value) return;
+	patchMe({ [key]: value });
+	try {
+		setMe(await usersApi.update({ [key]: value }));
+		showToast("Saved", { icon: "check" });
+	} catch (e) {
+		patchMe({ [key]: before });
+		showToast(errorText(e, "Couldn't save. Please try again."), { icon: "error" });
+	}
 }
 
 // ─── Notifications ────────────────────────────────────────────────────────
@@ -449,6 +469,60 @@ function Settings() {
 				{privacyRow("privacyOnline", "settings-privacy-online", "Online Status", <Icons.Online />)}
 				{privacyRow("privacyEmail", "settings-privacy-email", "Email", <Icons.Email />)}
 				{privacyRow("privacyProfile", "settings-privacy-profile", "Profile Picture", <Icons.Person />)}
+				<Row
+					id="settings-privacy-messages"
+					icon={<Icons.ChatBubble />}
+					label="Who Can Message Me"
+					value={MESSAGE_OPTIONS.find((o) => o.value === me.privacyMessages)?.label ?? "Everyone"}
+					expanded={open === "privacyMessages"}
+					onClick={() => toggle("privacyMessages")}
+				/>
+				<Expand open={open === "privacyMessages"} className="settings-privacy-picker">
+					<div role="radiogroup" aria-label="Who can start a chat with you">
+						{MESSAGE_OPTIONS.map((o) => (
+							<button
+								key={o.value}
+								type="button"
+								role="radio"
+								aria-checked={me.privacyMessages === o.value}
+								className={`settings-picker-option${me.privacyMessages === o.value ? " active" : ""}`}
+								onClick={() => {
+									setOpen(null);
+									void saveChoice(me, "privacyMessages", o.value);
+								}}
+							>
+								{o.label}
+							</button>
+						))}
+					</div>
+				</Expand>
+				<Row
+					id="settings-privacy-groups"
+					icon={<Icons.People />}
+					label="Who Can Add Me to Groups"
+					value={MESSAGE_OPTIONS.find((o) => o.value === me.privacyGroups)?.label ?? "Everyone"}
+					expanded={open === "privacyGroups"}
+					onClick={() => toggle("privacyGroups")}
+				/>
+				<Expand open={open === "privacyGroups"} className="settings-privacy-picker">
+					<div role="radiogroup" aria-label="Who can add you to groups">
+						{MESSAGE_OPTIONS.map((o) => (
+							<button
+								key={o.value}
+								type="button"
+								role="radio"
+								aria-checked={me.privacyGroups === o.value}
+								className={`settings-picker-option${me.privacyGroups === o.value ? " active" : ""}`}
+								onClick={() => {
+									setOpen(null);
+									void saveChoice(me, "privacyGroups", o.value);
+								}}
+							>
+								{o.label}
+							</button>
+						))}
+					</div>
+				</Expand>
 			</div>
 
 			<h3 className="settings-section-label" id="settings-chats">

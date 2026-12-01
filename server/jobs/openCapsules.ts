@@ -4,6 +4,7 @@ import push from "../utils/push.ts";
 import { envNumber } from "../config.ts";
 import { loadReplySenders, MESSAGE_INCLUDE, serializeMessage } from "../utils/messageView.ts";
 import { getRecipientsCached } from "../services/caches.ts";
+import { withReadStateOne } from "../services/conversations.ts";
 import { deliverToConversation, hasVisibleSocket } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
 import { messageOf } from "../utils/errors.ts";
@@ -29,7 +30,7 @@ export async function openDueCapsules(): Promise<void> {
 			const r = await prisma.message.updateMany({ where: { id: msg.id, openedAt: null, isDeleted: false }, data: { openedAt: now, updatedAt: now } });
 			if (!r.count) continue;
 			opened++;
-			const message = { ...msg, openedAt: now, updatedAt: now };
+			const message = await withReadStateOne({ ...msg, openedAt: now, updatedAt: now });
 			const replySenders = await loadReplySenders([message]);
 			// every device of both people, each with the message as they may see it
 			await deliverToConversation(msg.conversationId, "message:capsule:opened", null, {

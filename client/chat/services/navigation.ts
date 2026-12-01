@@ -77,6 +77,14 @@ export function openPanel(panel: Panel): void {
 	pushLayer("panel", () => ui.set((s) => ({ ...s, panel: null })));
 }
 
+/** Someone's profile, by their username (from a link, an @username, a search result). */
+export function openPerson(username: string): void {
+	closeMenu();
+	const already = ui.get().panel !== null;
+	ui.set((s) => ({ ...s, panel: "person", person: username.replace(/^@/, "") }));
+	if (!already) pushLayer("panel", () => ui.set((s) => ({ ...s, panel: null })));
+}
+
 export function closePanel(): void {
 	if (ui.get().panel === null) return;
 	ui.set((s) => ({ ...s, panel: null }));

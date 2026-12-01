@@ -1,14 +1,16 @@
 // One message bubble: quote, forwarded label, text with links, time and
 // status, reactions, time capsule lock, and the touch gestures on it
 // (hold for the menu, swipe right to reply).
-import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { useClickSuppressor } from "../../../shared/lib/hooks";
 import type { Reaction } from "../../../shared/api/types";
 import { linkify } from "../../../shared/lib/text";
+import { formatRuns, hasFormatting, type FormatRun } from "../../../../shared/format.ts";
 import { clock, dateAtTime } from "../../../shared/lib/time";
 import { Icons } from "../../../shared/ui/icons";
 import { isRevealed, markRevealed } from "../../services/capsules";
 import type { BubbleData } from "./bubbleData";
+import { openPerson } from "../../services/navigation";
 import { MessageMedia, playSongOf } from "./MessageMedia";
 
 const LONG_PRESS_MS = 500;
@@ -55,11 +57,29 @@ export interface MessageBubbleProps {
 	passive?: boolean;
 }
 
-function MessageText({ text, style, className, plain = false }: { text: string; style?: CSSProperties; className?: string; plain?: boolean }) {
+/** Links and @usernames in a piece of plain text (`plain`: shown, not followed: a search hit, a preview). */
+function Linked({ text, plain }: { text: string; plain: boolean }) {
 	return (
-		<p className={`chat-message-text${className ? ` ${className}` : ""}`} dir="auto" style={style}>
+		<>
 			{linkify(text).map((part, i) =>
-				part.kind === "link" && plain ? (
+				part.kind === "mention" && plain ? (
+					<span key={i} className="message-mention">
+						{part.text}
+					</span>
+				) : part.kind === "mention" ? (
+					// someone's @username: their profile
+					<button
+						key={i}
+						type="button"
+						className="message-mention"
+						onClick={(e) => {
+							e.stopPropagation();
+							openPerson(part.username);
+						}}
+					>
+						{part.text}
+					</button>
+				) : part.kind === "link" && plain ? (
 					<span key={i} className="message-link">
 						{part.text}
 					</span>
@@ -71,6 +91,51 @@ function MessageText({ text, style, className, plain = false }: { text: string; 
 					part.text
 				),
 			)}
+		</>
+	);
+}
+
+/** A spoiler: hidden under a shimmer until tapped. */
+function Spoiler({ children }: { children: ReactNode }) {
+	const [shown, setShown] = useState(false);
+	return (
+		<span
+			className={`message-spoiler${shown ? " shown" : ""}`}
+			role={shown ? undefined : "button"}
+			tabIndex={shown ? undefined : 0}
+			aria-label={shown ? undefined : "Spoiler: tap to show"}
+			onClick={(e) => {
+				if (shown) return;
+				e.stopPropagation();
+				setShown(true);
+			}}
+			onKeyDown={(e) => {
+				if (shown || (e.key !== "Enter" && e.key !== " ")) return;
+				e.preventDefault();
+				e.stopPropagation();
+				setShown(true);
+			}}
+		>
+			{children}
+		</span>
+	);
+}
+
+/** One run of formatted text: monospace as it is; otherwise its links, in bold / italic / struck through / a spoiler. */
+function Run({ run, plain }: { run: FormatRun; plain: boolean }) {
+	if (run.code) return <code className="message-code">{run.text}</code>;
+	let out: ReactNode = <Linked text={run.text} plain={plain} />;
+	if (run.bold) out = <strong>{out}</strong>;
+	if (run.italic) out = <em>{out}</em>;
+	if (run.strike) out = <s>{out}</s>;
+	if (run.spoiler) out = <Spoiler>{out}</Spoiler>;
+	return <>{out}</>;
+}
+
+function MessageText({ text, style, className, plain = false }: { text: string; style?: CSSProperties; className?: string; plain?: boolean }) {
+	return (
+		<p className={`chat-message-text${className ? ` ${className}` : ""}`} dir="auto" style={style}>
+			{hasFormatting(text) ? formatRuns(text).map((run, i) => <Run key={i} run={run} plain={plain} />) : <Linked text={text} plain={plain} />}
 		</p>
 	);
 }
@@ -176,6 +241,17 @@ function useCapsuleReveal(data: BubbleData, el: RefObject<HTMLDivElement | null>
 	}, [needs, id, el]);
 	return needs ? (stage ?? "locked") : "done";
 }
+
+/** 1234 → "1.2K", as a channel's view count reads. */
+function compactCount(n: number): string {
+	if (n < 1000) return String(n);
+	if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0).replace(/\.0$/, "")}K`;
+	return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+// A group's people each have their own color for their name on messages.
+const SENDER_COLORS = ["#e17076", "#7bc862", "#e5a64e", "#65aadd", "#a695e7", "#ee7aae", "#6ec9cb", "#faa774"];
+const senderColor = (id: number): string => SENDER_COLORS[Math.abs(id) % SENDER_COLORS.length]!;
 
 export const MessageBubble = memo(function MessageBubble({
 	data,
@@ -317,6 +393,7 @@ export const MessageBubble = memo(function MessageBubble({
 			data-message-id={data.id ?? undefined}
 			tabIndex={interactive ? -1 : undefined}
 			data-unseen={data.unseen ? "true" : undefined}
+			data-viewable={data.views !== null && !data.mine && data.id !== null ? "true" : undefined}
 			onPointerDown={onPointerDown}
 			onPointerMove={onPointerMove}
 			onPointerUp={onPointerEnd}
@@ -324,6 +401,11 @@ export const MessageBubble = memo(function MessageBubble({
 			onClick={onClick}
 			onContextMenu={onContextMenu}
 		>
+			{data.sender && (
+				<div className="chat-sender" style={{ color: senderColor(data.sender.id) }} dir="auto">
+					{data.sender.name || "\u00a0"}
+				</div>
+			)}
 			{data.reply && (
 				<div
 					className="chat-reply"
@@ -371,6 +453,11 @@ export const MessageBubble = memo(function MessageBubble({
 					{(!hasMedia || !!data.text) && <MessageText text={data.text ?? ""} plain={passive} className={hasMedia ? "media-caption" : undefined} />}
 				</>
 			)}
+			{data.signature && (
+				<div className="chat-signature" dir="auto">
+					{data.signature}
+				</div>
+			)}
 			<span className="chat-message-meta">
 				{data.mine && pinIcon}
 				{data.mine && edited}
@@ -379,9 +466,17 @@ export const MessageBubble = memo(function MessageBubble({
 						<Icons.OneTime />
 					</span>
 				)}
+				{data.views !== null && (
+					<span className="chat-views" aria-label={`${data.views} views`}>
+						<Icons.EyeOpen />
+						{compactCount(data.views)}
+					</span>
+				)}
 				<span className="chat-message-time">{time}</span>
 				{!data.mine && edited}
+				{/* (a channel's posts have no ticks: they count views) */}
 				{data.mine &&
+					(pending || failed || data.status !== null) &&
 					(pending ? (
 						<span className="chat-message-status">
 							<Icons.Spinner className="msg-pending-spinner" />

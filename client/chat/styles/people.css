@@ -1,0 +1,137 @@
+/* Stage 2 of Conversations v2: people by @username, chats with people one
+   has not saved (docs/CONVERSATIONS-V2.md). */
+
+/* an @username in a message: a tap opens the person's profile */
+.message-mention {
+	display: inline;
+	padding: 0;
+	border: none;
+	background: none;
+	font: inherit;
+	color: var(--accent, var(--chat-time));
+	font-weight: 600;
+	cursor: pointer;
+	unicode-bidi: isolate;
+}
+.message-mention:hover {
+	text-decoration: underline;
+}
+span.message-mention {
+	cursor: inherit;
+}
+
+/* at the top of a chat with someone not in one's address book */
+.stranger-bar {
+	position: relative;
+	z-index: 100;
+	width: calc(100% - 2 * var(--edge));
+	margin: 0.4rem auto 0;
+	display: flex;
+	gap: 0.5rem;
+	padding: 0.4rem;
+	border-radius: 1rem;
+	background-color: var(--header-color);
+	border: 1px solid var(--glass-border);
+	box-shadow: var(--light-shadow);
+}
+.stranger-bar button {
+	flex: 1;
+	min-height: 2.4rem;
+	border: none;
+	border-radius: 0.75rem;
+	background: transparent;
+	color: var(--accent, inherit);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+.stranger-bar button:hover {
+	background: rgba(127, 127, 127, 0.12);
+}
+.stranger-bar .stranger-block {
+	color: #e0473e;
+}
+.stranger-bar button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+/* people found by the start of their username */
+.search-people-section {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	position: relative;
+	padding-top: 2rem;
+}
+.search-people-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+}
+.search-person {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	width: 100%;
+	padding: 0.5rem 0.75rem;
+	border: none;
+	border-radius: 0.9rem;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.search-person:hover {
+	background: rgba(127, 127, 127, 0.1);
+}
+.search-person-avatar {
+	flex: none;
+	width: 2.6rem;
+	height: 2.6rem;
+}
+.search-person-names {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.search-person-name {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.search-person-username {
+	font-size: 0.8rem;
+	color: var(--chat-time);
+}
+
+/* the profile of anyone: while it loads, or nobody by that name */
+.person-placeholder {
+	position: relative;
+	min-height: 12rem;
+	display: grid;
+	place-items: center;
+	padding: 3rem 1.5rem;
+	color: var(--chat-time);
+	text-align: center;
+}
+.person-placeholder .person-close {
+	position: absolute;
+	top: 1rem;
+	left: 1rem;
+	width: 2.2rem;
+	height: 2.2rem;
+	padding: 0.45rem;
+	border: none;
+	border-radius: 50%;
+	background: rgba(127, 127, 127, 0.15);
+	color: inherit;
+	cursor: pointer;
+}
+.person-note {
+	padding: 0.75rem 1rem;
+	color: var(--chat-time);
+	font-size: 0.85rem;
+}

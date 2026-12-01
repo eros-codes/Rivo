@@ -246,8 +246,7 @@ test("sending faster than the server allows: every message arrives, in order, no
 	try {
 		const ann = await newUser(srv.base, "Ann");
 		const ben = await newUser(srv.base, "Ben");
-		const r = await ann.post<"POST /api/contacts">("/api/contacts", { username: ben.username });
-		expect(r.status).toBe(201);
+		await connect(ann, ben);
 		const A = await context(browser, { baseURL: srv.base });
 		const B = await context(browser, { baseURL: srv.base });
 		const a = await A.newPage();

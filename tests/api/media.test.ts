@@ -553,7 +553,9 @@ test("HEAD says what a file is and how big without reading it, and does not use 
 	assert.equal(head.status, 200);
 	assert.equal(head.headers.get("content-length"), String(data.length));
 	assert.equal(head.headers.get("content-type"), "application/octet-stream");
-	assert.equal((await b.db<{ playedAt: Date | null }>("message", "findUnique", { where: { id: sent.id } })).playedAt, null, "not used up");
+	// (opened / listened to is per person: the recipient's receipt)
+	const usedUp = async () => (await b.db<{ playedAt: Date | null } | null>("messageReceipt", "findUnique", { where: { messageId_userId: { messageId: sent.id, userId: b.me.id } } }))?.playedAt ?? null;
+	assert.equal(await usedUp(), null, "not used up");
 	assert.ok((await b.bytes(`/api/attachments/${doc.id}`)).body.equals(data));
-	assert.notEqual((await b.db<{ playedAt: Date | null }>("message", "findUnique", { where: { id: sent.id } })).playedAt, null, "downloaded: used up");
+	assert.notEqual(await usedUp(), null, "downloaded: used up");
 });

@@ -19,7 +19,7 @@
 		"loadtest": "node scripts/test.mjs load",
 		"test:integration": "node tests/integration/socket-flow.ts",
 		"db:check": "node server/scripts/check_duplicates.ts",
-		"db:seed": "node prisma/seed/index.ts",
+		"db:seed": "prisma generate && node prisma/seed/index.ts",
 		"db:backup": "bash scripts/backup-db.sh",
 		"db:restore": "bash scripts/restore-db.sh",
 		"gen-kek": "node server/scripts/gen_kek.ts",

@@ -112,6 +112,17 @@ export const MarkSeen = z.object({
 });
 export type MarkSeenData = z.output<typeof MarkSeen>;
 
+/** A channel's posts that were on this device's screen (each counts its reader once). */
+export const MarkViewed = z.object({
+	conversationId: id("Invalid conversationId"),
+	messageIds: z
+		.array(id(INVALID), { error: INVALID })
+		.min(1, { error: INVALID })
+		.max(100, { error: INVALID })
+		.transform((ids) => [...new Set(ids)]),
+});
+export type MarkViewedData = z.output<typeof MarkViewed>;
+
 /** A chat the device shows / stops showing / types in. */
 export const ConversationRef = z.object({ conversationId: id("Invalid conversationId") });
 

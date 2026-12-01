@@ -340,3 +340,56 @@ span.reaction-badge { cursor: inherit; }
 /* Textual hint for one-time messages: only show for outgoing one-time messages */
 /* Note: textual "send normally" label removed from message meta; only the
    one-time icon remains. */
+
+/* formatting inside a message's text (shared/format.ts) */
+.chat-message-text strong {
+	font-weight: 700;
+}
+.chat-message-text em {
+	font-style: italic;
+}
+.message-code {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 0.88em;
+	padding: 0.05em 0.3em;
+	border-radius: 0.3em;
+	background: rgba(127, 127, 127, 0.2);
+	unicode-bidi: isolate;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+.message-spoiler {
+	border-radius: 0.25em;
+	background: currentColor;
+	color: inherit;
+	cursor: pointer;
+	transition: background 0.25s;
+}
+.message-spoiler:not(.shown) * ,
+.message-spoiler:not(.shown) {
+	color: transparent;
+	text-shadow: none;
+}
+.message-spoiler:not(.shown) {
+	background: repeating-linear-gradient(45deg, rgba(127, 127, 127, 0.55) 0 3px, rgba(127, 127, 127, 0.35) 3px 6px);
+	animation: spoiler-shimmer 1.2s linear infinite;
+	background-size: 200% 100%;
+	user-select: none;
+}
+.message-spoiler.shown {
+	background: rgba(127, 127, 127, 0.15);
+	cursor: text;
+}
+@keyframes spoiler-shimmer {
+	from {
+		background-position: 0 0;
+	}
+	to {
+		background-position: 24px 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.message-spoiler:not(.shown) {
+		animation: none;
+	}
+}

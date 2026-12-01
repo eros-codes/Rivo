@@ -2,7 +2,7 @@
 // devices. Routes, jobs and the socket layer all send through here.
 // Every event goes out typed against the contract (shared/events.ts): a
 // payload that does not match what the app expects is a type error here.
-import { getMembersCached } from "../services/caches.ts";
+import { channelRoom, chatTypeOf, getMembersCached, userRoom } from "../services/caches.ts";
 import type { ServerEvents } from "../../shared/events.ts";
 
 /** What the socket layer keeps on each connection (socket.data). */
@@ -27,10 +27,18 @@ export interface LiveSocket {
 	data: Partial<SocketData>;
 	emit(event: string, ...args: unknown[]): unknown;
 	disconnect(close?: boolean): unknown;
+	join(room: string): unknown;
+	leave(room: string): unknown;
+}
+/** A room to send to, leaving some out. */
+interface Broadcast {
+	except(rooms: string | string[]): Broadcast;
+	emit(event: string, ...args: unknown[]): unknown;
 }
 /** The part of the Socket.IO server this module uses. */
 export interface LiveServer {
 	readonly sockets: { readonly sockets: Map<string, LiveSocket> };
+	to(room: string): Broadcast;
 }
 
 export const userSockets = new Map<number, Set<string>>();
@@ -100,6 +108,14 @@ export function emitToUser<E extends keyof ServerEvents>(userId: number, event: 
 	}
 }
 
+/** This user's devices join / leave a room (a channel they subscribed to, or left). */
+export function joinRoom(userId: number, room: string): void {
+	for (const s of socketsOfUser(userId)) s.join(room);
+}
+export function leaveRoom(userId: number, room: string): void {
+	for (const s of socketsOfUser(userId)) s.leave(room);
+}
+
 /**
  * Sends an event to every device of every member of a conversation.
  * `perUser(userId)` may return a different payload per member, or undefined
@@ -110,14 +126,33 @@ export interface DeliverOptions<P> {
 	exceptSocketId?: string | null;
 	/** a payload per member, or undefined to skip that member */
 	perUser?: ((userId: number) => P | undefined) | null;
+	/**
+	 * A channel (one emit to its room): who acted, whose devices get
+	 * `perUser(selfId)` instead of the room's payload (`perUser(0)`: as anyone
+	 * else sees it).
+	 */
+	selfId?: number | null;
 }
 
 export async function deliverToConversation<E extends keyof ServerEvents>(
 	convId: number,
 	event: E,
 	payload: ServerEvents[E] | null,
-	{ exceptSocketId = null, perUser = null }: DeliverOptions<ServerEvents[E]> = {},
+	{ exceptSocketId = null, perUser = null, selfId = null }: DeliverOptions<ServerEvents[E]> = {},
 ): Promise<void> {
+	if (io && (await chatTypeOf(convId)) === "channel") {
+		const shared = perUser ? perUser(0) : payload;
+		const leaveOut = [...(selfId !== null && perUser ? [userRoom(selfId)] : []), ...(exceptSocketId ? [exceptSocketId] : [])];
+		if (shared !== undefined && shared !== null) {
+			const room = io.to(channelRoom(convId));
+			(leaveOut.length ? room.except(leaveOut) : room).emit(event, shared);
+		}
+		if (selfId !== null && perUser) {
+			const own = perUser(selfId);
+			if (own !== undefined && own !== null) emitToUser(selfId, event, own, { exceptSocketId });
+		}
+		return;
+	}
 	const members = await getMembersCached(convId);
 	for (const { userId } of members) {
 		const p = perUser ? perUser(userId) : payload;

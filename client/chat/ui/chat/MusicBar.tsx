@@ -140,6 +140,9 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 			return;
 		}
 		setClosing(true);
+		// (folded while it is still opening: from where it is now, not from where it was going)
+		for (const el of [big.current, panel.current, smoke.current]) el?.getAnimations().forEach((x) => x.finish());
+		root.current?.classList.remove("moving");
 		const h = panel.current.offsetHeight;
 		// (the small cover ends up higher by the panel's height: the panel folds away above it)
 		const now = small.current.getBoundingClientRect();

@@ -1,5 +1,5 @@
 import { Router, type Request } from "express";
-import prisma, { type Prisma } from "../prisma.ts";
+import prisma from "../prisma.ts";
 import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { AddContact, ContactParam, contactsPage, UpdateContact } from "../../shared/schemas/contacts.ts";
@@ -7,13 +7,8 @@ import { parse } from "../http/validate.ts";
 import { reply } from "../http/reply.ts";
 import { findUserByUsername } from "../utils/userLookup.ts";
 import { invalidateConversation } from "../services/caches.ts";
-import {
-	CONTACT_INCLUDE,
-	CONTACT_ORDER,
-	contactRowFor,
-	emitContactUpsert,
-	serializeContacts,
-} from "../services/contacts.ts";
+import { contactRowFor, emitContactUpsert, listPage, serializeList } from "../services/contacts.ts";
+import { directChat, FRESH } from "../services/conversations.ts";
 import { emitToUser } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
 import { codeOf } from "../utils/errors.ts";
@@ -28,6 +23,8 @@ const actingSocket = (req: Request): string | null => {
 };
 
 // ─── List ─────────────────────────────────────────────────────────────────
+// The chat list: the user's direct chats, groups and Saved Messages (their
+// member rows; `id` is the member row's).
 const ContactsPage = contactsPage(config.pages.contactsDefault, config.pages.contactsMax);
 
 router.get("/", requireAuth, async (req, res) => {
@@ -35,14 +32,7 @@ router.get("/", requireAuth, async (req, res) => {
 	if (!page) return;
 	const { limit, skip } = page;
 	try {
-		const rows = await prisma.contact.findMany({
-			where: { ownerId: req.userId },
-			include: CONTACT_INCLUDE,
-			orderBy: CONTACT_ORDER,
-			take: limit,
-			skip,
-		});
-		return void reply(res, "GET /api/contacts", await serializeContacts(rows, req.userId));
+		return void reply(res, "GET /api/contacts", await serializeList(await listPage(req.userId, limit, skip), req.userId));
 	} catch (e) {
 		log.error("GET /contacts failed", e);
 		return void res.status(500).json({ error: "Server error" });
@@ -63,24 +53,23 @@ router.get("/:id", requireAuth, async (req, res) => {
 	}
 });
 
-// ─── Add ──────────────────────────────────────────────────────────────────
-// One add at a time per pair of people (both adding each other at once must
-// not create two conversations). The server runs as a single process.
-const pairLocks = new Map<string, Promise<void>>();
-async function lockPair(a: number, b: number): Promise<() => void> {
-	const key = a < b ? `${a}:${b}` : `${b}:${a}`;
-	const prev = pairLocks.get(key) || Promise.resolve();
-	let release: () => void = () => {};
-	const mine = new Promise<void>((r) => (release = () => r()));
-	const tail = prev.then(() => mine);
-	pairLocks.set(key, tail);
-	await prev;
-	return () => {
-		release();
-		if (pairLocks.get(key) === tail) pairLocks.delete(key);
-	};
+/** A row of this user's list: their member row in a chat, with the other person (themselves in Saved Messages; 0 in a group). */
+async function ownRow(userId: number, memberId: number) {
+	const m = await prisma.conversationMember.findFirst({
+		where: { id: memberId, userId, leftAt: null },
+		select: { id: true, conversationId: true, isHidden: true, conversation: { select: { type: true, members: { take: 2, orderBy: { id: "asc" }, select: { userId: true } } } } },
+	});
+	if (!m || !["direct", "saved", "group", "channel"].includes(m.conversation.type)) return null;
+	const isGroup = m.conversation.type === "group" || m.conversation.type === "channel";
+	const other = isGroup ? 0 : (m.conversation.members.find((x) => x.userId !== userId)?.userId ?? userId);
+	return { ...m, other, isSaved: m.conversation.type === "saved", isGroup };
 }
 
+// ─── Add ──────────────────────────────────────────────────────────────────
+// Saves the person in the address book and puts the direct chat with them in
+// this user's list (made the first time; the pair is unique in the database).
+// The other person is not told: a contact is this user's own business, and
+// the chat reaches their list with the first message.
 router.post("/", requireAuth, async (req, res) => {
 	const body = parse(res, AddContact, req.body);
 	if (!body) return;
@@ -92,97 +81,28 @@ router.post("/", requireAuth, async (req, res) => {
 		if (!target || target.isDeleted) return void res.status(404).json({ error: "User not found" });
 		if (target.id === req.userId) return void res.status(400).json({ error: "You cannot add yourself" });
 
-		const release = await lockPair(req.userId, target.id);
-		let created: { id: number; conversationId: number } | undefined;
-		let adopted: number | null = null;
-		let theirRowId: number | null = null;
-		try {
-			const existing = await prisma.contact.findFirst({
-				where: { ownerId: req.userId, contactId: target.id, isSaved: false },
-				select: { id: true, conversationId: true, addedByOwner: true },
-			});
-			if (existing?.addedByOwner) return void res.status(409).json({ error: "Contact already exists" });
-			if (existing) {
-				// already in the list because they added this user: now it is
-				// this user's own choice too
-				await prisma.contact.update({
-					where: { id: existing.id },
-					data: { addedByOwner: true, ...(nickname ? { nickname } : {}) },
-				});
-				invalidateConversation(existing.conversationId);
-				adopted = existing.id;
-			} else {
-				const reciprocal = await prisma.contact.findFirst({
-					where: { ownerId: target.id, contactId: req.userId, isSaved: false },
-					select: { conversationId: true },
-				});
-				if (reciprocal) {
-					// they already have us: share their conversation
-					created = await prisma.contact.create({
-						data: { ownerId: req.userId, contactId: target.id, conversationId: reciprocal.conversationId, nickname },
-						select: { id: true, conversationId: true },
-					});
-				} else {
-					// both may have removed each other before: reuse that
-					// conversation, so the history comes back
-					const shared = await prisma.conversation.findFirst({
-						where: {
-							AND: [
-								{ members: { some: { userId: req.userId } } },
-								{ members: { some: { userId: target.id } } },
-								{ members: { every: { userId: { in: [req.userId, target.id] } } } },
-							],
-						},
-						orderBy: { id: "desc" },
-						select: { id: true },
-					});
-					const rows = await prisma.$transaction(async (tx) => {
-						const conversationId = shared
-							? shared.id
-							: (await tx.conversation.create({ data: { members: { create: [{ userId: req.userId }, { userId: target.id }] } } })).id;
-						const mine = await tx.contact.create({
-							data: { ownerId: req.userId, contactId: target.id, conversationId, nickname },
-							select: { id: true, conversationId: true },
-						});
-						// in their list too, but not as someone *they* chose
-						const theirs = await tx.contact.create({
-							data: { ownerId: target.id, contactId: req.userId, conversationId, addedByOwner: false },
-							select: { id: true },
-						});
-						return { mine, theirs };
-					});
-					created = rows.mine;
-					theirRowId = rows.theirs.id;
-				}
-				invalidateConversation(created.conversationId);
-			}
-		} finally {
-			release();
-		}
+		const saved = await prisma.contact.findUnique({ where: { ownerId_contactId: { ownerId: req.userId, contactId: target.id } }, select: { id: true } });
+		if (saved) return void res.status(409).json({ error: "Contact already exists" });
 
-		if (adopted) {
-			const row = await contactRowFor(req.userId, adopted);
-			// (it was just updated)
-			if (!row) throw new Error("contact row not found");
-			emitToUser(req.userId, "contact:upsert", row, { exceptSocketId: actingSocket(req) });
-			// what they may see of this user can have changed
-			const theirs = await prisma.contact.findFirst({ where: { ownerId: target.id, conversationId: row.conversationId }, select: { id: true } });
-			if (theirs) await emitContactUpsert(target.id, theirs.id);
-			return void reply(res, "POST /api/contacts", row);
-		}
-		// (set above whenever no existing row was adopted)
-		if (!created) throw new Error("contact row not created");
-		// the other person's list gets its new row in any case
-		if (theirRowId) await emitContactUpsert(target.id, theirRowId);
-		const row = await contactRowFor(req.userId, created.id);
+		const chat = await directChat(req.userId, target.id);
+		const members = await prisma.conversationMember.findMany({ where: { conversationId: chat.id }, select: { id: true, userId: true, isHidden: true } });
+		const mine = members.find((m) => m.userId === req.userId)!;
+		const theirs = members.find((m) => m.userId === target.id)!;
+		// already in this user's list (they added or wrote to this user): now it is this user's own choice too
+		const adopted = !chat.created && !mine.isHidden;
+		// (the database's own guarantee, one row per person: a concurrent add of the same person → 409)
+		await prisma.contact.create({ data: { ownerId: req.userId, contactId: target.id, nickname } });
+		await prisma.conversationMember.updateMany({ where: { id: mine.id, isHidden: true }, data: { isHidden: false } });
+		invalidateConversation(chat.id);
+
+		const row = await contactRowFor(req.userId, mine.id);
 		// (removed again by another request in the meantime)
 		if (!row) return void res.status(404).json({ error: "Contact not found" });
-		// this user's other devices
+		// this user's other devices; the other person only when the chat is in their list (what they may see of this user changed)
 		emitToUser(req.userId, "contact:upsert", row, { exceptSocketId: actingSocket(req) });
-		return void reply(res, "POST /api/contacts", row, 201);
+		if (!theirs.isHidden) await emitContactUpsert(target.id, theirs.id);
+		return void reply(res, "POST /api/contacts", row, adopted ? 200 : 201);
 	} catch (e) {
-		// the database's own guarantee (one row per person in a list): another
-		// request (or server process) added the same contact a moment earlier
 		if (codeOf(e) === "P2002") return void res.status(409).json({ error: "Contact already exists" });
 		log.error("POST /contacts failed", e);
 		return void res.status(500).json({ error: "Server error" });
@@ -196,20 +116,35 @@ router.patch("/:id", requireAuth, async (req, res) => {
 	const { id } = params;
 	const body = parse(res, UpdateContact, req.body);
 	if (!body) return;
-	// what was not sent is undefined (Prisma leaves it); "" or null took the
-	// nickname away; naming someone makes them one of this user's contacts
-	const data: Prisma.ContactUncheckedUpdateInput = { ...body, ...(body.nickname ? { addedByOwner: true } : {}) };
 
 	try {
-		const contact = await prisma.contact.findFirst({ where: { id, ownerId: req.userId }, select: { id: true, conversationId: true, isSaved: true } });
-		if (!contact) return void res.status(404).json({ error: "Contact not found" });
+		const own = await ownRow(req.userId, id);
+		if (!own || own.isHidden) return void res.status(404).json({ error: "Contact not found" });
 		// Saved Messages can be pinned or muted, nothing else
-		if (contact.isSaved && (body.isBlocked !== undefined || body.isArchived !== undefined || body.nickname !== undefined)) {
+		if (own.isSaved && (body.isBlocked !== undefined || body.isArchived !== undefined || body.nickname !== undefined)) {
 			return void res.status(400).json({ error: "Saved Messages cannot be changed this way" });
 		}
-		await prisma.contact.update({ where: { id }, data });
+		// a group is pinned, muted or archived; its people are blocked or named one by one
+		if (own.isGroup && (body.isBlocked !== undefined || body.nickname !== undefined)) {
+			return void res.status(400).json({ error: "A group cannot be changed this way" });
+		}
+		const flags: { isPinned?: boolean; pinOrder?: number | null; isMuted?: boolean; isArchived?: boolean } = {};
+		for (const k of ["isPinned", "pinOrder", "isMuted", "isArchived"] as const) if (body[k] !== undefined) (flags as Record<string, unknown>)[k] = body[k];
+		if (Object.keys(flags).length) await prisma.conversationMember.update({ where: { id }, data: flags });
+		if (body.isBlocked === true) await prisma.block.createMany({ data: [{ blockerId: req.userId, blockedId: own.other }], skipDuplicates: true });
+		if (body.isBlocked === false) await prisma.block.deleteMany({ where: { blockerId: req.userId, blockedId: own.other } });
+		// naming someone saves them in the address book; "" / null takes the name away
+		if (body.nickname) {
+			await prisma.contact.upsert({
+				where: { ownerId_contactId: { ownerId: req.userId, contactId: own.other } },
+				create: { ownerId: req.userId, contactId: own.other, nickname: body.nickname },
+				update: { nickname: body.nickname },
+			});
+		} else if (body.nickname !== undefined) {
+			await prisma.contact.updateMany({ where: { ownerId: req.userId, contactId: own.other }, data: { nickname: null } });
+		}
 		// mute and block decide who gets messages and notifications
-		invalidateConversation(contact.conversationId);
+		invalidateConversation(own.conversationId);
 		const row = await contactRowFor(req.userId, id);
 		// (removed by another request in the meantime)
 		if (!row) return void res.status(404).json({ error: "Contact not found" });
@@ -222,31 +157,35 @@ router.patch("/:id", requireAuth, async (req, res) => {
 });
 
 // ─── Remove ───────────────────────────────────────────────────────────────
-// Only this user's own row goes; the other person keeps theirs (and the chat).
+// The chat leaves this user's list (it comes back, fresh, with a new message)
+// and the person leaves their address book; the other person keeps theirs.
 router.delete("/:id", requireAuth, async (req, res) => {
 	const params = parse(res, ContactParam, req.params);
 	if (!params) return;
 	const { id } = params;
 	try {
-		const contact = await prisma.contact.findFirst({ where: { id, ownerId: req.userId } });
-		if (!contact) return void res.status(404).json({ error: "Contact not found" });
-		if (contact.isSaved) return void res.status(400).json({ error: "Saved Messages cannot be deleted" });
+		const own = await ownRow(req.userId, id);
+		if (!own || own.isHidden) return void res.status(404).json({ error: "Contact not found" });
+		if (own.isSaved) return void res.status(400).json({ error: "Saved Messages cannot be deleted" });
+		if (own.isGroup) return void res.status(400).json({ error: "Leave the group instead" });
 
 		await prisma.$transaction(async (tx) => {
-			await tx.contact.delete({ where: { id } });
-			// nobody has the conversation anymore and it never had a message:
-			// it can go (members first, they reference it)
-			const remaining = await tx.contact.findFirst({ where: { conversationId: contact.conversationId }, select: { id: true } });
-			if (!remaining && (await tx.message.count({ where: { conversationId: contact.conversationId } })) === 0) {
-				await tx.conversationMember.deleteMany({ where: { conversationId: contact.conversationId } });
-				await tx.conversation.delete({ where: { id: contact.conversationId } });
+			await tx.conversationMember.update({ where: { id }, data: { isHidden: true, ...FRESH } });
+			await tx.contact.deleteMany({ where: { ownerId: req.userId, contactId: own.other } });
+			// (a block went with the row it was on)
+			await tx.block.deleteMany({ where: { blockerId: req.userId, blockedId: own.other } });
+			// nobody has the chat in their list anymore and it never had a message: it can go
+			const visible = await tx.conversationMember.count({ where: { conversationId: own.conversationId, isHidden: false } });
+			if (visible === 0 && (await tx.message.count({ where: { conversationId: own.conversationId } })) === 0) {
+				await tx.conversationMember.deleteMany({ where: { conversationId: own.conversationId } });
+				await tx.conversation.delete({ where: { id: own.conversationId } });
 			}
 		});
-		invalidateConversation(contact.conversationId);
+		invalidateConversation(own.conversationId);
 		emitToUser(req.userId, "contact:removed", {
-			contactUserId: contact.contactId,
-			contactRowId: contact.id,
-			conversationId: contact.conversationId,
+			contactUserId: own.other,
+			contactRowId: own.id,
+			conversationId: own.conversationId,
 		});
 		return void reply(res, "DELETE /api/contacts/:id", { success: true });
 	} catch (e) {

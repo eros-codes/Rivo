@@ -1,4 +1,5 @@
-// The top bar: settings menu, search and "add contact".
+// The top bar: the menu (settings, a new group, editing the profile, log
+// out), search and "add contact".
 import { useEffect, useRef, useState } from "react";
 import { Icons } from "../../../shared/ui/icons";
 import { pressable } from "../../../shared/ui/pressable";
@@ -32,6 +33,16 @@ function SettingsMenu() {
 		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
 		openPanel("editProfile");
 	};
+	const onNewGroup = () => {
+		setOpen(false);
+		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
+		openDialog("newGroup");
+	};
+	const onNewChannel = () => {
+		setOpen(false);
+		ref.current?.querySelector<HTMLElement>(":focus")?.blur();
+		openDialog("newChannel");
+	};
 	const onLogout = async () => {
 		try {
 			await logout();
@@ -49,6 +60,14 @@ function SettingsMenu() {
 				<li className="settings-section" {...pressable(onSettings)} aria-label="Settings">
 					<Icons.Gear className="settings-icon" />
 					<span>Settings</span>
+				</li>
+				<li className="new-group-section" {...pressable(onNewGroup)}>
+					<Icons.People />
+					<span>New Group</span>
+				</li>
+				<li className="new-channel-section" {...pressable(onNewChannel)}>
+					<Icons.Bell />
+					<span>New Channel</span>
 				</li>
 				<li className="edit-section" {...pressable(onEdit)}>
 					<Icons.Edit />

@@ -7,6 +7,7 @@ import { errorText } from "../../../shared/api/http";
 import { Icons } from "../../../shared/ui/icons";
 import { showToast } from "../../services/feedback";
 import { FileGone, loadSound, markPlayed } from "../../services/media";
+import { claimSound, releaseSound } from "../../services/sound";
 
 /** 0:07, 12:30 */
 export function clockDuration(ms: number): string {
@@ -38,6 +39,8 @@ export interface VoiceProps {
 export function VoicePlayer({ attachment, localUrl, durationMs, waveform, messageId, mine, playedAt, oneTime, uploading = null, passive = false }: VoiceProps) {
 	const audio = useRef<HTMLAudioElement | null>(null);
 	const ownUrl = useRef<string | null>(null);
+	/** pauses this one (when a song, a video or another voice message starts) */
+	const pauseThis = useRef(() => audio.current?.pause());
 	const [state, setState] = useState<"idle" | "loading" | "playing" | "paused">("idle");
 	const [position, setPosition] = useState(0);
 	const [speed, setSpeed] = useState(1);
@@ -52,6 +55,7 @@ export function VoicePlayer({ attachment, localUrl, durationMs, waveform, messag
 			if (a) {
 				a.pause();
 				if (playing === a) playing = null;
+				releaseSound(pauseThis.current);
 			}
 			// (a one-time sound's copy goes with it)
 			if (ownUrl.current) URL.revokeObjectURL(ownUrl.current);
@@ -85,7 +89,10 @@ export function VoicePlayer({ attachment, localUrl, durationMs, waveform, messag
 			if (playing === a) playing = null;
 		};
 		a.onpause = () => setState((s) => (s === "playing" ? "paused" : s));
-		a.onplay = () => setState("playing");
+		a.onplay = () => {
+			claimSound(pauseThis.current);
+			setState("playing");
+		};
 		audio.current = a;
 		return a;
 	};

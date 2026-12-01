@@ -65,9 +65,16 @@ export async function people(...names: string[]): Promise<TestUser[]> {
 }
 
 /** `a` adds `b`; returns the chat's id. */
-export async function connect(a: Api, b: TestUser): Promise<number> {
+/**
+ * Two people who know each other: each has saved the other, so the chat is
+ * in both lists (saving someone alone puts it in one's own list only; it
+ * reaches the other person with the first message).
+ */
+export async function connect(a: TestUser, b: TestUser): Promise<number> {
 	const r = await a.post<"POST /api/contacts">("/api/contacts", { username: b.username });
 	expect(r.status).toBe(201);
+	const back = await b.post<"POST /api/contacts">("/api/contacts", { username: a.username });
+	expect([200, 201]).toContain(back.status);
 	return r.data.conversationId;
 }
 

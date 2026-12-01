@@ -6,7 +6,7 @@ import { Dialog } from "../../../shared/ui/Dialog";
 import { Icons } from "../../../shared/ui/icons";
 import { setArchived } from "../../services/actions";
 import { closeDialog, openChat } from "../../services/navigation";
-import { displayName, isDeletedAccount, isOnline, lastTime } from "../../state/contactModel";
+import { displayName, isDeletedAccount, isOnline, lastTime, rowPicture } from "../../state/contactModel";
 import { contacts, undoing } from "../../state/stores";
 import { useUi } from "../selectors";
 
@@ -53,7 +53,7 @@ function Archived() {
 								<div className="archived-card-left">
 									<Avatar
 										name={name}
-										picture={row.contact?.profilePics[0]}
+										picture={rowPicture(row)}
 										className="archived-card-avatar"
 										online={isOnline(row)}
 										onlineClass="online"

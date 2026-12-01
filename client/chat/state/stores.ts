@@ -22,6 +22,8 @@ export const outbox = createStore<Record<string, Pending>>({});
 
 /** Who is typing: conversation id → until when (ms). */
 export const typing = createStore<Record<number, number>>({});
+/** Who is typing, by conversation id (a group's header says who). */
+export const typers = createStore<Record<number, number>>({});
 
 export type ConnectionStatus = "connecting" | "online" | "offline";
 export const connection = createStore<{ status: ConnectionStatus; everConnected: boolean }>({
@@ -29,14 +31,16 @@ export const connection = createStore<{ status: ConnectionStatus; everConnected:
 	everConnected: false,
 });
 
-export type Panel = "profile" | "settings" | "editProfile";
-export type Dialog = "addContact" | "archived" | "forward" | "pinned" | "deleteAccount" | "devices";
+export type Panel = "profile" | "settings" | "editProfile" | "person" | "group";
+export type Dialog = "addContact" | "archived" | "forward" | "pinned" | "deleteAccount" | "devices" | "newGroup" | "newChannel" | "addMembers";
 
 export interface UiState {
 	openConvId: number | null;
 	/** a request to scroll to a message and highlight it */
 	focus: { conversationId: number; messageId: number; seq: number } | null;
 	panel: Panel | null;
+	/** whose profile the "person" panel shows (a username: anyone, a contact or not) */
+	person: string | null;
 	dialog: Dialog | null;
 	allContactsOpen: boolean;
 	search: { open: boolean; query: string };
@@ -46,18 +50,25 @@ export interface UiState {
 	forwarding: { items: ForwardSource[]; fromName: string } | null;
 	/** the long-press menu of a message */
 	menu: { conversationId: number; messageId: number; x: number; y: number } | null;
+	/** an invite link being looked at before joining (its token) */
+	joining: string | null;
+	/** "seen by" of one's own message in a group */
+	seenBy: number | null;
 }
 
 export const ui = createStore<UiState>({
 	openConvId: null,
 	focus: null,
 	panel: null,
+	person: null,
 	dialog: null,
 	allContactsOpen: false,
 	search: { open: false, query: "" },
 	selection: null,
 	forwarding: null,
 	menu: null,
+	joining: null,
+	seenBy: null,
 });
 
 export interface ComposerState {

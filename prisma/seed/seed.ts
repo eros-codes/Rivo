@@ -145,7 +145,11 @@ export async function wipe() {
 		session: (await prisma.session.deleteMany({})).count,
 		passwordResetToken: (await prisma.passwordResetToken.deleteMany({})).count,
 		emailVerification: (await prisma.emailVerification.deleteMany({})).count,
+		// (a file belongs to its message; receipts go with their messages)
+		attachment: (await prisma.attachment.deleteMany({})).count,
+		messageReceipt: (await prisma.messageReceipt.deleteMany({})).count,
 		message: (await prisma.message.deleteMany({})).count,
+		block: (await prisma.block.deleteMany({})).count,
 		contact: (await prisma.contact.deleteMany({})).count,
 		conversationMember: (await prisma.conversationMember.deleteMany({})).count,
 		conversation: (await prisma.conversation.deleteMany({})).count,
@@ -245,8 +249,7 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 	const savedConv = new Map<number, number>();
 	for (const p of people) {
 		const uid = idOf(p.username);
-		const conv = await prisma.conversation.create({ data: { createdAt: new Date(now.getTime() - 30 * 24 * 60 * MINUTE), members: { create: [{ userId: uid }] } } });
-		await prisma.contact.create({ data: { ownerId: uid, contactId: uid, conversationId: conv.id, isSaved: true } });
+		const conv = await prisma.conversation.create({ data: { type: "saved", pairKey: `saved:${uid}`, createdAt: new Date(now.getTime() - 30 * 24 * 60 * MINUTE), members: { create: [{ userId: uid }] } } });
 		savedConv.set(uid, conv.id);
 	}
 
@@ -273,8 +276,8 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 		}
 	}
 
-	// one conversation per pair, shared by both rows; a person in someone's
-	// list they never chose has addedByOwner false (the server does the same)
+	// one direct chat per pair, in both lists; a person in someone's list they
+	// never chose is not in their address book (the server does the same)
 	const pairConv = new Map<string, number>();
 	const pairKey = (a: string, b: string) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 	const convOf = (a: string, b: string): number | undefined => pairConv.get(pairKey(a, b));
@@ -282,10 +285,14 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 		for (const other of set) {
 			const key = pairKey(owner, other);
 			if (!pairConv.has(key)) {
+				const [x, y] = [idOf(owner), idOf(other)];
+				const createdAt = new Date(now.getTime() - (20 + Math.floor(random() * 15)) * 24 * 60 * MINUTE);
 				const conv = await prisma.conversation.create({
 					data: {
-						createdAt: new Date(now.getTime() - (20 + Math.floor(random() * 15)) * 24 * 60 * MINUTE),
-						members: { create: [{ userId: idOf(owner) }, { userId: idOf(other) }] },
+						type: "direct",
+						pairKey: x < y ? `${x}:${y}` : `${y}:${x}`,
+						createdAt,
+						members: { create: [{ userId: x, joinedAt: createdAt }, { userId: y, joinedAt: createdAt }] },
 					},
 				});
 				pairConv.set(key, conv.id);
@@ -300,21 +307,17 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 		] as const) {
 			const chose = keptBy(owner).has(other);
 			const how: Keeping = owner === MAIN ? (mainList[other as keyof typeof mainList] ?? {}) : {};
-			await prisma.contact.create({
-				data: {
-					ownerId: idOf(owner),
-					contactId: idOf(other),
-					conversationId: pairConv.get(pairKey(owner, other)) as number,
-					addedByOwner: owner === MAIN ? how.addedByOwner !== false : chose,
-					nickname: how.nickname ?? null,
-					isPinned: how.pinned !== undefined,
-					pinOrder: how.pinned ?? null,
-					isMuted: !!how.muted,
-					isBlocked: !!how.blocked,
-					isArchived: !!how.archived,
-				},
+			// the chat in their list
+			await prisma.conversationMember.updateMany({
+				where: { conversationId: pairConv.get(pairKey(owner, other)) as number, userId: idOf(owner) },
+				data: { isPinned: how.pinned !== undefined, pinOrder: how.pinned ?? null, isMuted: !!how.muted, isArchived: !!how.archived },
 			});
-			contactRows++;
+			// the person in their address book, if they chose them
+			if (owner === MAIN ? how.addedByOwner !== false : chose) {
+				await prisma.contact.create({ data: { ownerId: idOf(owner), contactId: idOf(other), nickname: how.nickname ?? null } });
+				contactRows++;
+			}
+			if (how.blocked) await prisma.block.create({ data: { blockerId: idOf(owner), blockedId: idOf(other) } });
 		}
 	}
 
@@ -346,6 +349,8 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 		const msgs = timeline(c.label, c.entries, c.who, now, random);
 		markSeen(c.label, msgs, c.seen, mainId);
 		const stored: { id: number; msg: Timed }[] = [];
+		/** per reader: the newest message to them they have seen */
+		const readUpTo = new Map<number, number>();
 		for (const m of msgs) {
 			const { dek, columns } = encrypt(m.text);
 			let reply = {};
@@ -361,7 +366,6 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 					conversationId: convId,
 					senderId: m.from,
 					...columns,
-					isSeen: c.self ? false : m.seen,
 					isEdited: !!m.opts.edited,
 					isPinned: !!m.opts.pin,
 					isOneTime: !!m.opts.once,
@@ -376,6 +380,7 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 				select: { id: true },
 			});
 			stored.push({ id: row.id, msg: m });
+			if (!c.self && m.seen) readUpTo.set(m.to, row.id);
 			if (m.opts.react && !c.self) {
 				await prisma.messageReaction.create({ data: { messageId: row.id, userId: m.to, emoji: m.opts.react, createdAt: new Date(m.at.getTime() + MINUTE) } });
 			}
@@ -385,12 +390,10 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 		}
 		const last = msgs[msgs.length - 1];
 		if (last) await prisma.conversation.update({ where: { id: convId }, data: { lastMessageAt: last.at } });
-	}
-
-	// unread counters: exactly what each owner has not read
-	for (const row of await prisma.contact.findMany({ where: { isSaved: false }, select: { id: true, ownerId: true, conversationId: true } })) {
-		const unread = await prisma.message.count({ where: { conversationId: row.conversationId, senderId: { not: row.ownerId }, isSeen: false, isDeleted: false } });
-		if (unread) await prisma.contact.update({ where: { id: row.id }, data: { unreadCount: unread } });
+		// how far each of them has read (what is after it is their unread)
+		for (const [reader, upTo] of readUpTo) {
+			await prisma.conversationMember.updateMany({ where: { conversationId: convId, userId: reader }, data: { lastReadId: upTo, lastReadAt: now, readChangedAt: now } });
+		}
 	}
 	// nobody was last seen before their own last message
 	for (const [uid, at] of lastHeard) {

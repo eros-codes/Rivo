@@ -5,18 +5,22 @@ import prisma, { type Message } from "../prisma.ts";
 import push from "../utils/push.ts";
 import { config } from "../config.ts";
 import { generateDEK, encryptMessage, sealText, wrapDEK } from "../utils/encryption.ts";
-import type { DeleteMessagesData, EditMessageData, ForwardMessagesData, MarkSeenData, ReactData, SendMessageData } from "../../shared/schemas/messages.ts";
+import type { DeleteMessagesData, EditMessageData, ForwardMessagesData, MarkSeenData, MarkViewedData, ReactData, SendMessageData } from "../../shared/schemas/messages.ts";
 import { CAPSULE_MAX_DELAY_MS, CAPSULE_MIN_DELAY_MS } from "../../shared/limits.ts";
 import { decryptAux, decryptBody, isCapsuleLocked, MESSAGE_INCLUDE, serializeMessage, type StoredMessage } from "../utils/messageView.ts";
 import { type AttachmentRow, copyAttachment, dropFilesOfDeleted, MissingFile, roomFor } from "./media.ts";
 import { storedSize } from "../utils/mediaCrypto.ts";
 import { ALBUM_KINDS, type MediaKind } from "../../shared/media.ts";
-import { blockState, getMembersCached, getRecipientsCached, isMember, invalidateConversation, type Recipient } from "./caches.ts";
-import { deliverToConversation, emitToUser, hasVisibleSocket, isUserViewing } from "../realtime/registry.ts";
+import { blockState, chatTypeOf, getMembersCached, getRecipientsCached, isMember, isMultiChat, invalidateConversation, type Recipient } from "./caches.ts";
+import { deliverToConversation, emitToUser, hasVisibleSocket } from "../realtime/registry.ts";
 import { emitContactUpsert } from "./contacts.ts";
+import { markRead, mayMessage, recordPlayed, recordViews, unreadCounts, withReadState, withReadStateOne } from "./conversations.ts";
 import { log } from "../utils/logger.ts";
 import { iso } from "../utils/wire.ts";
-import type { Deleted, Edited, Forwarded, MessageKind, Pinned, Reacted, Seen } from "../../shared/api.ts";
+import type { Deleted, Edited, Forwarded, MessageKind, Pinned, Reacted, Seen, ServiceEvent } from "../../shared/api.ts";
+import { can } from "../../shared/groups.ts";
+import { plainText } from "../../shared/format.ts";
+import type { AdminRight, GroupRole } from "../../shared/schemas/groups.ts";
 import { codeOf, messageOf } from "../utils/errors.ts";
 
 /** Who acts: the user, and the device when it came over the socket (it gets the answer, not the event). */
@@ -45,6 +49,10 @@ export const ERR = {
 	gone: "This account no longer exists",
 	blockedByMe: "Unblock this contact to send messages",
 	blockedByOther: "Message could not be delivered",
+	contactsOnly: "This person only accepts messages from their contacts",
+	oneTimeInGroup: "One-time messages can't be sent in a group",
+	channelPost: "Only the channel's admins can post here",
+	service: "This can't be done with that message",
 };
 
 /** HTTP status for an action's error. */
@@ -53,7 +61,7 @@ export function statusFor(result: Fail): number {
 	if (!e) return 200;
 	if (e === ERR.server) return 500;
 	if (e === ERR.notFound || e === "Not found") return 404;
-	if (e === ERR.forbidden || e === ERR.blockedByOther || e === ERR.blockedByMe) return 403;
+	if (e === ERR.forbidden || e === ERR.channelPost || e === ERR.blockedByOther || e === ERR.blockedByMe || e === ERR.contactsOnly) return 403;
 	if (e === ERR.gone) return 410;
 	if (e === "Rate limit exceeded") return 429;
 	return 400;
@@ -79,9 +87,10 @@ const KIND_LABEL: Record<Exclude<MessageKind, "text">, string> = {
 	file: "📎 File",
 	audio: "🎵 Audio",
 	album: "🖼 Album",
+	service: "",
 };
 export function kindLabel(kind: string): string | null {
-	return kind in KIND_LABEL ? KIND_LABEL[kind as keyof typeof KIND_LABEL] : null;
+	return kind in KIND_LABEL ? KIND_LABEL[kind as keyof typeof KIND_LABEL] || null : null;
 }
 
 const INVALID_ATTACHMENT = "Invalid attachment";
@@ -91,32 +100,17 @@ function cleanText(v: unknown): string | null {
 	return typeof v === "string" && v.trim() ? v.trim().slice(0, MAX_LEN) : null;
 }
 
-// Someone who removed the sender from their contacts gets the contact back
-// when a new message arrives, so it does not disappear silently.
-const _restoring = new Map<string, Promise<number | null>>();
-function restoreContactRow(convId: number, ownerId: number, contactId: number): Promise<number | null> {
-	const key = `${convId}:${ownerId}`;
-	const pending = _restoring.get(key);
-	if (pending) return pending;
-	const p = (async () => {
-		try {
-			const existing = await prisma.contact.findFirst({ where: { ownerId, conversationId: convId }, select: { id: true } });
-			if (existing) return null;
-			// back in their list, but not as someone they chose (privacy)
-			const row = await prisma.contact.create({ data: { ownerId, contactId, conversationId: convId, addedByOwner: false }, select: { id: true } });
-			invalidateConversation(convId);
-			return row.id;
-		} catch (e) {
-			// (P2002: they have this person in their list already, on another chat)
-			if (codeOf(e) === "P2002") log.warn("contact row not restored: the owner already has one for this person", { convId, ownerId });
-			else log.error("restoring a contact row failed", e);
-			return null;
-		} finally {
-			_restoring.delete(key);
-		}
-	})();
-	_restoring.set(key, p);
-	return p;
+// Someone who took the chat off their list (removed the sender) gets it back
+// when a new message arrives, so it does not disappear silently: their member
+// row, fresh (not pinned, muted or archived). Back in their list, the sender
+// is still not someone they saved (their address book is their own choice).
+async function restoreToList(convId: number, ownerId: number): Promise<number | null> {
+	const row = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId: ownerId, isHidden: true }, select: { id: true } });
+	if (!row) return null;
+	const { count } = await prisma.conversationMember.updateMany({ where: { id: row.id, isHidden: true }, data: { isHidden: false } });
+	if (count === 0) return null;
+	invalidateConversation(convId);
+	return row.id;
 }
 
 /** The error for acting in a chat where either person has blocked the other, or null. */
@@ -125,6 +119,15 @@ export async function blockedError(convId: number, userId: number): Promise<stri
 	if (blockedByMe) return ERR.blockedByMe;
 	if (blockedByOther) return ERR.blockedByOther;
 	return null;
+}
+
+/** Whether a chat is a group or a channel (roles, rights, lines about itself). */
+const isGroupChat = isMultiChat;
+
+/** Whether `userId` may do what `right` allows in a group chat (their role, read fresh). */
+async function mayInGroup(convId: number, userId: number, right: AdminRight): Promise<boolean> {
+	const m = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { role: true, rights: true } });
+	return !!m && can({ role: m.role as GroupRole, rights: m.rights as AdminRight[] }, right);
 }
 
 /** Truncates to whole minutes (capsules are scheduled with minute precision). */
@@ -154,6 +157,10 @@ interface Prepared {
 	forwardedText: string | null;
 	isSelf: boolean;
 	recipientRows: Recipient[];
+	/** a channel post: the admin's name, when the channel signs its posts */
+	signature: string | null;
+	/** a channel post (one emit to its room; its subscribers are told as the channel) */
+	channel: { title: string } | null;
 }
 
 /**
@@ -178,31 +185,46 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 
 	if (!(await isMember(convId, actor.userId))) return { error: ERR.forbidden };
 
-	const members = await getMembersCached(convId);
+	const type = await chatTypeOf(convId);
+	let signature: string | null = null;
+	let channel: Prepared["channel"] = null;
+	if (type === "channel") {
+		if (!(await mayInGroup(convId, actor.userId, "post"))) return { error: ERR.channelPost };
+		const c = await prisma.conversation.findUnique({ where: { id: convId }, select: { title: true, signMessages: true } });
+		channel = { title: c?.title ?? "" };
+		if (c?.signMessages) signature = (await prisma.user.findUnique({ where: { id: actor.userId }, select: { name: true } }))?.name?.slice(0, 100) ?? null;
+	}
+	// (a channel's people may be many: they are not all loaded for a post, only for its notifications)
+	const members = type === "channel" ? [] : await getMembersCached(convId);
 	const others = members.filter((m) => m.userId !== actor.userId);
-	const isSelf = others.length === 0;
+	const isSelf = type === "channel" ? false : others.length === 0;
 	let recipientRows: Recipient[] = [];
-	if (!isSelf) {
+	const group = type === "group" || type === "channel";
+	// (who would have opened it, and when? Each person once is a different message: not in a group)
+	if (group && isOneTime) return { error: ERR.oneTimeInGroup };
+	if (group) {
+		// blocks between people in a group change nothing in it, and nobody is hidden in one
+		recipientRows = (await getRecipientsCached(convId)).filter((r) => r.ownerId !== actor.userId);
+	} else if (!isSelf) {
 		if (others.some((m) => m.isDeleted)) return { error: ERR.gone };
 		let rows = await getRecipientsCached(convId);
 		const { blockedByMe, blockedByOther } = blockState(rows, actor.userId);
 		if (blockedByMe) return { error: ERR.blockedByMe };
 		if (blockedByOther) return { error: ERR.blockedByOther };
-		const missing = others.filter((m) => !rows.some((r) => r.ownerId === m.userId));
+		// someone who takes messages from their contacts only (a chat they took part in stays open)
+		for (const o of others) {
+			const may = await mayMessage(actor.userId, o.userId);
+			if (!may.ok && may.reason === "contacts-only") return { error: ERR.contactsOnly };
+		}
+		const missing = rows.filter((r) => r.ownerId !== actor.userId && r.isHidden);
 		if (missing.length > 0) {
-			const restored = await Promise.all(missing.map((m) => restoreContactRow(convId, m.userId, actor.userId)));
+			const restored = await Promise.all(missing.map((r) => restoreToList(convId, r.ownerId)));
 			rows = await getRecipientsCached(convId, true);
 			// their list gets the chat back right away
-			missing.forEach((m, i) => restored[i] && emitContactUpsert(m.userId, restored[i]));
+			missing.forEach((r, i) => restored[i] && emitContactUpsert(r.ownerId, restored[i]));
 		}
 		recipientRows = rows.filter((r) => r.ownerId !== actor.userId);
-		// writing to someone makes them one of this user's contacts (for the
-		// "Contacts" privacy setting), even if they were only added by them
-		const own = rows.find((r) => r.ownerId === actor.userId);
-		if (own && own.addedByOwner === false) {
-			await prisma.contact.update({ where: { id: own.id }, data: { addedByOwner: true } });
-			invalidateConversation(convId);
-		}
+		// (writing to someone does not save them: the address book is only ever this user's own choice)
 	}
 
 	if (data.attachmentIds.length > 0) {
@@ -225,10 +247,10 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 
 	let forwardedFrom: string | null = null;
 	if (forwardOf) {
-		const src = await prisma.message.findUnique({ where: { id: forwardOf }, include: { sender: { select: { name: true } }, attachments: true } });
+		const src = await prisma.message.findUnique({ where: { id: forwardOf }, include: { sender: { select: { name: true } }, attachments: true, conversation: { select: { type: true, title: true } } } });
 		// someone else's one-time message or sealed capsule is not theirs to pass on
 		const unavailable =
-			!src || src.isDeleted || (src.senderId !== actor.userId && (src.isOneTime || isCapsuleLocked(src))) || !(await isMember(src.conversationId, actor.userId));
+			!src || src.isDeleted || src.kind === "service" || (src.senderId !== actor.userId && (src.isOneTime || isCapsuleLocked(src))) || !(await isMember(src.conversationId, actor.userId));
 		const body = unavailable ? null : decryptBody(src);
 		if (!src || !body?.ok) return { error: NOT_FORWARDABLE };
 		if (src.kind !== "text") {
@@ -240,7 +262,8 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		} else if (!body.text.trim()) return { error: NOT_FORWARDABLE };
 		text = body.text.trim().slice(0, MAX_LEN);
 		// a forward of a forward still names the original author
-		forwardedFrom = (src.forwardedFrom || src.sender?.name || "Unknown").slice(0, 100);
+		// (a channel's post: the channel)
+		forwardedFrom = (src.forwardedFrom || (src.conversation.type === "channel" ? src.conversation.title : src.sender?.name) || "Unknown").slice(0, 100);
 	}
 
 	// The quote is taken from the message itself, never from the client (a
@@ -250,7 +273,7 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 	let replyToText: string | null = null;
 	if (replyToId) {
 		const target = await prisma.message.findUnique({ where: { id: replyToId }, include: { sender: { select: { name: true } } } });
-		if (!target || target.conversationId !== convId) return { error: "Invalid replyToId" };
+		if (!target || target.conversationId !== convId || target.kind === "service") return { error: "Invalid replyToId" };
 		replyToSenderId = target.senderId;
 		replyToName = target.sender?.name?.slice(0, 100) || null;
 		// nothing is quoted from a deleted message, a one-time message (it must
@@ -281,6 +304,8 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		forwardedText: forwardedFrom ? text : null,
 		isSelf,
 		recipientRows,
+		signature,
+		channel,
 	};
 }
 
@@ -289,12 +314,13 @@ function serializeFor(message: StoredMessage, viewerId: number, replyToSenderId:
 	return serializeMessage(message, viewerId, { replySenders });
 }
 
-async function existingByClientId(senderId: number, clientId: string | null) {
+async function existingByClientId(senderId: number, clientId: string | null): Promise<StoredMessage | null> {
 	if (!clientId) return null;
-	return prisma.message.findUnique({
+	const row = await prisma.message.findUnique({
 		where: { senderId_clientId: { senderId, clientId } },
 		include: MESSAGE_INCLUDE,
 	});
+	return row ? withReadStateOne(row) : null;
 }
 
 /** Stores, delivers and notifies one message. */
@@ -348,6 +374,7 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 					replyToText: p.replyToText ? sealText(p.replyToText, dek) : null,
 					forwardedFrom: p.forwardedFrom,
 					forwardedText: p.forwardedText ? sealText(p.forwardedText, dek) : null,
+					signature: p.signature,
 				},
 			});
 			for (const [position, file] of files.entries()) {
@@ -366,28 +393,22 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 		}
 		throw e;
 	}
+	// (just sent: nobody has seen or listened to it yet)
 	const message: StoredMessage = Object.assign(created, {
+		isSeen: false,
+		playedAt: null,
 		reactions: [] as { userId: number; emoji: string }[],
 		attachments: files.map((f, position) => ({ ...f, messageId: created.id, position })),
 	});
 
 	await prisma.conversation.update({ where: { id: p.convId }, data: { lastMessageAt: message.createdAt } });
 
+	// (unread counts are counted from each member's lastReadId: nothing to add up here)
 	const own = serializeFor(message, actor.userId, p.replyToSenderId);
-
-	if (!p.isSelf) {
-		// unread counters of people who are not looking at the chat right now;
-		// awaited, so a "seen" right after cannot be overtaken
-		const unreadIds = p.recipientRows.filter((r) => !isUserViewing(r.ownerId, p.convId)).map((r) => r.id);
-		if (unreadIds.length > 0) {
-			await prisma.contact
-				.updateMany({ where: { id: { in: unreadIds } }, data: { unreadCount: { increment: 1 } } })
-				.catch((e: unknown) => log.error("unread update failed", messageOf(e) || e));
-		}
-	}
 
 	await deliverToConversation(p.convId, "message:new", null, {
 		exceptSocketId: actor.socketId ?? null,
+		selfId: actor.userId,
 		perUser: (uid) => {
 			const view = uid === actor.userId ? own : serializeFor(message, uid, p.replyToSenderId);
 			// (a message that was just stored is never deleted; the type cannot know)
@@ -402,28 +423,62 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 function notifyRecipients(actor: Actor, p: Prepared, message: Message): void {
 	(async () => {
 		const sender = await prisma.user.findUnique({ where: { id: actor.userId }, select: { name: true } });
+		const group = p.channel ?? (p.recipientRows.some((r) => r.isGroup) ? await prisma.conversation.findUnique({ where: { id: p.convId }, select: { title: true } }) : null);
 		const locked = isCapsuleLocked(message);
 		const pushed = new Set<number>();
+		// in a group, someone who muted it still hears about a mention of them or a reply to them
+		const mentioned = (r: Recipient) => !!group && !p.channel && !locked && (p.replyToSenderId === r.ownerId || new RegExp(`(^|[^A-Za-z0-9_])@${r.username}(?![A-Za-z0-9_])`, "i").test(p.text));
 		for (const r of p.recipientRows) {
 			const uid = r.ownerId;
-			if (pushed.has(uid) || r.isMuted || hasVisibleSocket(uid)) continue;
+			if (pushed.has(uid) || (r.isMuted && !mentioned(r)) || hasVisibleSocket(uid)) continue;
 			pushed.add(uid);
+			const from = sender?.name || "Someone";
 			push
 				.sendNotificationToUser(uid, {
-					title: r.nickname || sender?.name || "New message",
-					body: locked
+					title: group ? group.title || "Group" : r.nickname || sender?.name || "New message",
+					body: (group && !p.channel ? `${from}: ` : "") + (locked
 						? "Sent you a time capsule 🔒"
 						: p.isOneTime
 							? "Sent you a one-time message"
 							: p.kind === "text"
-								? p.text.slice(0, 120)
-								: [kindLabel(p.kind), p.text.slice(0, 100)].filter(Boolean).join(": "),
+								? plainText(p.text).slice(0, 120)
+								: [kindLabel(p.kind), plainText(p.text).slice(0, 100)].filter(Boolean).join(": ")),
 					data: { conversationId: p.convId, url: `/chat/?conversationId=${p.convId}` },
 					tag: `conversation-${p.convId}`,
 				})
 				.catch(() => {});
 		}
 	})().catch((e: unknown) => log.error("push notify failed", messageOf(e) || e));
+}
+
+/**
+ * A line about a group itself ("Ann added Ben", "Ann left") in its chat, as
+ * `by`: stored and delivered like a message, never a notification.
+ */
+export async function postService(by: number, convId: number, event: ServiceEvent): Promise<void> {
+	const p: Prepared = {
+		convId,
+		text: JSON.stringify(event),
+		kind: "service",
+		attachments: [],
+		copyFrom: [],
+		clientId: null,
+		isOneTime: false,
+		isTimeCapsule: false,
+		scheduledFor: null,
+		replyToId: null,
+		replyToSenderId: null,
+		replyToName: null,
+		replyToText: null,
+		forwardedFrom: null,
+		forwardedText: null,
+		isSelf: true,
+		recipientRows: [],
+		signature: null,
+		channel: null,
+	};
+	const done = await storeAndDeliver({ userId: by }, p);
+	if ("error" in done) log.error("service message failed", done.error);
 }
 
 export async function sendMessageAs(actor: Actor, data: SendInput): Promise<SendResult> {
@@ -478,6 +533,7 @@ export async function editMessageAs(actor: Actor, { messageId: msgId, text: plai
 		const message = await prisma.message.findUnique({ where: { id: msgId } });
 		if (!message || message.senderId !== actor.userId) return { error: ERR.forbidden };
 		if (message.isDeleted) return { error: "Cannot edit a deleted message" };
+		if (message.kind === "service") return { error: ERR.service };
 		if (message.isTimeCapsule && !message.openedAt) return { error: "Cannot edit a sealed time capsule" };
 		if (message.isOneTime) return { error: "One-time messages cannot be edited" };
 		if (message.forwardedFrom) return { error: "Forwarded messages cannot be edited" };
@@ -521,26 +577,19 @@ export async function editMessageAs(actor: Actor, { messageId: msgId, text: plai
 	}
 }
 
-/** Exact unread counters of every contact row of a conversation. */
-export async function recomputeUnread(convId: number): Promise<void> {
-	try {
-		const rows = await prisma.contact.findMany({ where: { conversationId: convId }, select: { id: true, ownerId: true, unreadCount: true } });
-		for (const r of rows) {
-			const count = await prisma.message.count({
-				where: { conversationId: convId, senderId: { not: r.ownerId }, isSeen: false, isDeleted: false },
-			});
-			if (count !== r.unreadCount) await prisma.contact.update({ where: { id: r.id }, data: { unreadCount: count } });
-		}
-	} catch (e) {
-		log.error("recomputeUnread failed", convId, messageOf(e) || e);
-	}
-}
-
 /** Deletes the sender's own messages (one or many, of one conversation each). */
 export async function deleteMessagesAs(actor: Actor, { messageIds: ids }: DeleteMessagesData): Promise<Result<Deleted>> {
 	try {
 		const rows = await prisma.message.findMany({ where: { id: { in: ids } } });
-		if (rows.length !== ids.length || rows.some((m) => m.senderId !== actor.userId)) return { error: ERR.forbidden };
+		if (rows.length !== ids.length) return { error: ERR.forbidden };
+		// one's own messages; in a group, anyone's for someone with the "messages" right
+		// (a line about the group itself only by them)
+		const allowed = new Map<number, boolean>();
+		for (const m of rows) {
+			if (m.senderId === actor.userId && m.kind !== "service") continue;
+			if (!allowed.has(m.conversationId)) allowed.set(m.conversationId, (await isGroupChat(m.conversationId)) && (await mayInGroup(m.conversationId, actor.userId, "messages")));
+			if (!allowed.get(m.conversationId)) return { error: ERR.forbidden };
+		}
 		const live = rows.filter((m) => !m.isDeleted);
 		if (live.length === 0) return { success: true, deleted: ids };
 		const now = new Date();
@@ -556,9 +605,9 @@ export async function deleteMessagesAs(actor: Actor, { messageIds: ids }: Delete
 			byConv.set(m.conversationId, list);
 		}
 		for (const [convId, list] of byConv) {
-			// an unseen message was counted as unread for the other side
-			if (list.some((m) => !m.isSeen)) await recomputeUnread(convId);
-			for (const m of list) {
+			// (whether the other side had seen it: what the event carries)
+			const states = await withReadState(list);
+			for (const m of states) {
 				await deliverToConversation(
 					convId,
 					"message:deleted",
@@ -581,6 +630,9 @@ export async function togglePinAs(actor: Actor, { messageId: msgId }: { messageI
 		if (!(await isMember(message.conversationId, actor.userId))) return { error: ERR.forbidden };
 		// someone else's sealed capsule cannot be pinned (its text is hidden)
 		if (isCapsuleLocked(message) && message.senderId !== actor.userId) return { error: ERR.forbidden };
+		if (message.kind === "service") return { error: ERR.service };
+		// in a group: someone with the "pin" right
+		if ((await isGroupChat(message.conversationId)) && !(await mayInGroup(message.conversationId, actor.userId, "pin"))) return { error: ERR.forbidden };
 		const blocked = await blockedError(message.conversationId, actor.userId);
 		if (blocked) return { error: blocked };
 		if (!message.isPinned) {
@@ -605,10 +657,11 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 	try {
 		const message = await prisma.message.findUnique({
 			where: { id: msgId },
-			select: { id: true, conversationId: true, senderId: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true },
+			select: { id: true, conversationId: true, senderId: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true, kind: true },
 		});
 		if (!message || message.isDeleted) return { error: ERR.notFound };
 		if (!(await isMember(message.conversationId, actor.userId))) return { error: ERR.forbidden };
+		if (message.kind === "service") return { error: ERR.service };
 		const rows = await getRecipientsCached(message.conversationId);
 		const { blockedByMe, blockedByOther } = blockState(rows, actor.userId);
 		if (blockedByMe || blockedByOther) return { error: ERR.forbidden };
@@ -643,13 +696,15 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 		// the author hears about it when the app is not open
 		const authorId = message.senderId;
 		const authorRow = rows.find((r) => r.ownerId === authorId);
-		if (action !== "removed" && authorId !== actor.userId && !authorRow?.isMuted && !hasVisibleSocket(authorId)) {
-			prisma.user
-				.findUnique({ where: { id: actor.userId }, select: { name: true } })
-				.then((u) =>
+		if (action !== "removed" && authorId !== actor.userId && authorRow && !authorRow.isMuted && !hasVisibleSocket(authorId)) {
+			Promise.all([
+				prisma.user.findUnique({ where: { id: actor.userId }, select: { name: true } }),
+				authorRow.isGroup ? prisma.conversation.findUnique({ where: { id: message.conversationId }, select: { title: true } }) : null,
+			])
+				.then(([u, group]) =>
 					push.sendNotificationToUser(authorId, {
-						title: authorRow?.nickname || u?.name || "Someone",
-						body: `Reacted ${emoji} to your message`,
+						title: group ? group.title || "Group" : authorRow.nickname || u?.name || "Someone",
+						body: group ? `${u?.name || "Someone"} reacted ${emoji} to your message` : `Reacted ${emoji} to your message`,
 						data: { conversationId: message.conversationId, url: `/chat/?conversationId=${message.conversationId}` },
 						tag: `conversation-${message.conversationId}`,
 					}),
@@ -664,39 +719,50 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 }
 
 /**
- * Marks the other person's messages as read, up to `upToId` (the newest
- * message this device has shown), and sets the reader's unread counter.
+ * The reader has read up to `upToId` (the newest message this device has
+ * shown; all of it when null): their pointer moves there, and the messages
+ * it passed are "seen" for their senders. Answers those, and what is left
+ * unread.
  */
 export async function markSeenAs(actor: Actor, { conversationId: convId, upToId: limit }: MarkSeenData): Promise<Result<Seen>> {
 	try {
 		if (!(await isMember(convId, actor.userId))) return { error: ERR.forbidden };
-		const where = {
-			conversationId: convId,
-			senderId: { not: actor.userId },
-			isSeen: false,
-			isDeleted: false,
-			...(limit ? { id: { lte: limit } } : {}),
-		};
-		const marked: number[] = [];
+		const channel = (await chatTypeOf(convId)) === "channel";
+		const marked = await markRead(convId, actor.userId, limit ?? null, channel ? Infinity : (await getMembersCached(convId)).length, channel);
+		// the senders' devices and the reader's other devices (in pieces: a long chat read at once);
+		// in a channel only the reader's (nobody is told who reads it: its posts count views)
 		const BATCH = 1000;
-		for (let i = 0; i < 50; i++) {
-			const batch = await prisma.message.findMany({ where, select: { id: true }, orderBy: { id: "asc" }, take: BATCH });
-			if (batch.length === 0) break;
-			const ids = batch.map((m) => m.id);
-			const now = new Date();
-			await prisma.message.updateMany({ where: { id: { in: ids } }, data: { isSeen: true, updatedAt: now } });
-			// the sender's devices and the reader's other devices
-			await deliverToConversation(convId, "message:seen", { conversationId: convId, messageIds: ids, seenBy: actor.userId }, { exceptSocketId: actor.socketId ?? null });
-			marked.push(...ids);
-			if (batch.length < BATCH) break;
+		for (let i = 0; i < marked.length; i += BATCH) {
+			const ids = marked.slice(i, i + BATCH);
+			const seen = { conversationId: convId, messageIds: ids, seenBy: actor.userId };
+			if (channel) emitToUser(actor.userId, "message:seen", seen, { exceptSocketId: actor.socketId ?? null });
+			else await deliverToConversation(convId, "message:seen", seen, { exceptSocketId: actor.socketId ?? null });
 		}
-		const remaining = await prisma.message.count({
-			where: { conversationId: convId, senderId: { not: actor.userId }, isSeen: false, isDeleted: false },
-		});
-		await prisma.contact.updateMany({ where: { conversationId: convId, ownerId: actor.userId }, data: { unreadCount: remaining } });
+		const remaining = (await unreadCounts(actor.userId, [convId])).get(convId) ?? 0;
 		return { success: true, marked, unreadCount: remaining };
 	} catch (e) {
 		log.error("seen failed", e);
+		return { error: ERR.server };
+	}
+}
+
+/**
+ * A channel's posts were on the reader's screen (scrolled to, old ones too):
+ * each counts them once. Only posts of that channel they may see, not their
+ * own, not lines about the channel.
+ */
+export async function markViewedAs(actor: Actor, { conversationId: convId, messageIds }: MarkViewedData): Promise<Result<{ counted: number[] }>> {
+	try {
+		if (!(await isMember(convId, actor.userId))) return { error: ERR.forbidden };
+		if ((await chatTypeOf(convId)) !== "channel") return { success: true, counted: [] };
+		const me = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId: actor.userId, leftAt: null }, select: { visibleFromId: true } });
+		const posts = await prisma.message.findMany({
+			where: { id: { in: messageIds, gte: me?.visibleFromId ?? 0 }, conversationId: convId, isDeleted: false, senderId: { not: actor.userId }, kind: { not: "service" } },
+			select: { id: true },
+		});
+		return { success: true, counted: await recordViews(actor.userId, posts.map((p) => p.id)) };
+	} catch (e) {
+		log.error("viewed failed", e);
 		return { error: ERR.server };
 	}
 }
@@ -707,16 +773,19 @@ export async function markSeenAs(actor: Actor, { conversationId: convId, upToId:
  */
 export async function cleanupSeenOneTime(userId: number, convId: number): Promise<void> {
 	try {
+		const me = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: convId, userId } }, select: { lastReadId: true } });
+		if (!me) return;
 		const seen = await prisma.message.findMany({
 			where: {
 				conversationId: convId,
 				isOneTime: true,
 				isDeleted: false,
 				senderId: { not: userId },
-				// a text once seen; a file once opened (seeing it in the chat is only its cover)
+				// a text once seen (this reader has read past it); a file once opened by them
+				// (seeing it in the chat is only its cover)
 				OR: [
-					{ kind: "text", isSeen: true },
-					{ kind: { not: "text" }, playedAt: { not: null } },
+					{ kind: "text", id: { lte: me.lastReadId } },
+					{ kind: { not: "text" }, receipts: { some: { userId, playedAt: { not: null } } } },
 				],
 			},
 			select: { id: true },
@@ -740,12 +809,12 @@ export async function markPlayedAs(actor: Actor, { messageId }: { messageId: num
 	try {
 		const m = await prisma.message.findUnique({
 			where: { id: messageId },
-			select: { id: true, conversationId: true, senderId: true, kind: true, isDeleted: true, playedAt: true, isTimeCapsule: true, openedAt: true, scheduledFor: true },
+			select: { id: true, conversationId: true, senderId: true, kind: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true },
 		});
 		if (!m || m.isDeleted || !(await isMember(m.conversationId, actor.userId))) return { error: ERR.notFound };
 		// only a file, only its recipient, never a sealed capsule
-		if (m.kind === "text" || m.senderId === actor.userId || isCapsuleLocked(m)) return { error: ERR.invalid };
-		const playedAt = await setPlayed(m);
+		if (m.kind === "text" || m.kind === "service" || m.senderId === actor.userId || isCapsuleLocked(m)) return { error: ERR.invalid };
+		const playedAt = await setPlayed(m, actor.userId);
 		return { success: true, playedAt: iso(playedAt) };
 	} catch (e) {
 		log.error("played failed", e);
@@ -753,21 +822,32 @@ export async function markPlayedAs(actor: Actor, { messageId }: { messageId: num
 	}
 }
 
-/** Sets playedAt (once) and tells the chat; the time it has. */
-export async function setPlayed(m: { id: number; conversationId: number; playedAt: Date | null }): Promise<Date> {
-	if (m.playedAt) return m.playedAt;
-	const now = new Date();
-	const { count } = await prisma.message.updateMany({ where: { id: m.id, playedAt: null }, data: { playedAt: now, updatedAt: now } });
-	if (count === 0) {
-		const row = await prisma.message.findUnique({ where: { id: m.id }, select: { playedAt: true } });
-		return row?.playedAt ?? now;
-	}
-	await deliverToConversation(m.conversationId, "message:played", { messageId: m.id, conversationId: m.conversationId, playedAt: iso(now), updatedAt: iso(now) });
-	return now;
+/** `by` listened to / opened the file (once: the first time stays) and the chat is told; the time it has. */
+export async function setPlayed(m: { id: number; conversationId: number }, by: number): Promise<Date> {
+	const { at, first } = await recordPlayed(m.id, m.conversationId, by);
+	if (first) await deliverToConversation(m.conversationId, "message:played", { messageId: m.id, conversationId: m.conversationId, playedAt: iso(at), updatedAt: iso(at) });
+	return at;
 }
 
-/** Clears a whole conversation for both people. */
+/**
+ * Clears a whole conversation for both people; a group only for this user
+ * (they no longer see what was there up to now: their first visible message
+ * moves past it).
+ */
 export async function clearConversation(userId: number, convId: number, { upToId = null }: { upToId?: number | null } = {}): Promise<Result<{ upToId: number | null }>> {
+	if (await isGroupChat(convId)) {
+		const newest = await prisma.message.findFirst({ where: { conversationId: convId, ...(upToId ? { id: { lte: upToId } } : {}) }, orderBy: { id: "desc" }, select: { id: true } });
+		if (!newest) return { success: true, upToId: null };
+		const me = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { id: true, lastReadId: true, visibleFromId: true } });
+		if (!me) return { error: ERR.forbidden };
+		const now = new Date();
+		await prisma.conversationMember.update({
+			where: { id: me.id },
+			data: { visibleFromId: Math.max(me.visibleFromId, newest.id + 1), ...(me.lastReadId < newest.id ? { lastReadId: newest.id, lastReadAt: now, readChangedAt: now } : {}) },
+		});
+		emitToUser(userId, "messages:bulk-deleted", { conversationId: convId, upToId: newest.id });
+		return { success: true, upToId: newest.id };
+	}
 	// someone who was blocked cannot wipe the other person's copy of the chat
 	const others = (await getRecipientsCached(convId)).filter((r) => r.ownerId !== userId);
 	if (others.some((r) => r.isBlocked)) return { error: ERR.forbidden };
@@ -777,8 +857,7 @@ export async function clearConversation(userId: number, convId: number, { upToId
 	if (!newest) return { success: true, upToId: null };
 	await prisma.message.updateMany({ where: { ...where, id: { lte: newest.id } }, data: { ...DELETED, updatedAt: new Date() } });
 	await dropFilesOfDeleted({ conversationId: convId, id: { lte: newest.id } });
-	// newer messages (if any) stay, and so do their unread counts
-	await recomputeUnread(convId);
+	// (newer messages, if any, stay; unread counts are counted, so they follow by themselves)
 	await deliverToConversation(convId, "messages:bulk-deleted", { conversationId: convId, upToId: newest.id });
 	return { success: true, upToId: newest.id };
 }

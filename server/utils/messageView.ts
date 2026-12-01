@@ -7,10 +7,16 @@ import { log } from "./logger.ts";
 import { messageOf } from "./errors.ts";
 import { iso, isoOrNull } from "./wire.ts";
 import { type AttachmentRow, wireAttachment } from "../services/media.ts";
+import type { ReadState } from "../services/conversations.ts";
 import type { LiveMessage, MessageKind, MessagePreview, Tombstone } from "../../shared/api.ts";
 
-/** A stored message, with its reactions and its file when they were loaded. */
-export type StoredMessage = Message & { reactions?: { userId: number; emoji: string }[]; attachments?: AttachmentRow[] };
+/**
+ * A stored message, with its reactions and its file when they were loaded,
+ * and its read state (seen / listened to by someone else: withReadState in
+ * services/conversations.ts — required, so no message reaches the wire
+ * without it).
+ */
+export type StoredMessage = Message & ReadState & { reactions?: { userId: number; emoji: string }[]; attachments?: AttachmentRow[] };
 
 /** What to load with a message for serializeMessage. */
 export const MESSAGE_INCLUDE = {
@@ -124,6 +130,8 @@ export function serializeMessage(m: StoredMessage, viewerId: number | null, { no
 		replyToText,
 		forwardedText,
 		forwardedFrom: m.forwardedFrom ?? null,
+		signature: m.signature ?? null,
+		views: m.views ?? 0,
 		reactions: Array.isArray(m.reactions) ? m.reactions.map((r) => ({ userId: r.userId, emoji: r.emoji })) : [],
 		createdAt: iso(m.createdAt),
 		updatedAt: iso(m.updatedAt || m.createdAt),
@@ -159,6 +167,8 @@ export function unavailableMessage(m: StoredMessage): LiveMessage {
 		replyToText: null,
 		forwardedText: null,
 		forwardedFrom: null,
+		signature: null,
+		views: m.views ?? 0,
 		reactions: [],
 		createdAt: iso(m.createdAt),
 		updatedAt: iso(m.updatedAt || m.createdAt),
@@ -187,7 +197,7 @@ export function tombstone(m: Pick<Message, "id" | "conversationId" | "senderId" 
  * Short form used for chat-list previews. Locked capsules and one-time
  * messages are never revealed to the recipient here.
  */
-export function previewMessage(m: Message, viewerId: number, now = new Date()): MessagePreview {
+export function previewMessage(m: Message & ReadState, viewerId: number, now = new Date(), senderName: string | null = null): MessagePreview {
 	const isSender = m.senderId === viewerId;
 	const locked = isCapsuleLocked(m, now) && !isSender;
 	const masked = locked || (!!m.isOneTime && !isSender);
@@ -197,6 +207,7 @@ export function previewMessage(m: Message, viewerId: number, now = new Date()): 
 		senderId: m.senderId,
 		text: masked ? null : decryptBody(m).text,
 		kind: locked ? "text" : (m.kind as MessageKind),
+		senderName,
 		createdAt: iso(m.createdAt),
 		isDeleted: !!m.isDeleted,
 		isEdited: !!m.isEdited,

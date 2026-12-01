@@ -126,6 +126,21 @@ test("a voice message: recorded, sent with its waveform, played on the other sid
 	await voice.locator("button.voice-play").click();
 	await expect(voice.locator("button.voice-play[aria-label='Pause'], button.voice-play[aria-label='Play voice message']")).toHaveCount(1);
 	await expect(A.page.locator(".chat-message .voice-player .voice-unheard"), "listened to").toHaveCount(0);
+
+	// one sound at a time: a voice message pauses the song, the song pauses the voice message
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept*='audio']").setInputFiles({ name: "song.mp3", mimeType: "audio/mpeg", buffer: readFileSync(new URL("./fixtures/song.mp3", import.meta.url)) });
+	await A.page.locator(".attach-item .attach-file-name").waitFor();
+	await A.page.locator("button.send-btn").click();
+	const card = B.page.locator(".chat-message .song-card");
+	await card.locator(".song-title").click();
+	await expect(card).toHaveClass(/\bplaying\b/);
+	await voice.locator("button.voice-play").click();
+	await expect(voice.locator("button.voice-play[aria-label='Pause']")).toHaveCount(1);
+	await expect(card, "the song paused by the voice message").not.toHaveClass(/\bplaying\b/);
+	await card.locator("button.song-cover").click();
+	await expect(card).toHaveClass(/\bplaying\b/);
+	await expect(voice.locator("button.voice-play[aria-label='Pause']"), "the voice message paused by the song").toHaveCount(0);
 	expect([...A.errors, ...B.errors]).toEqual([]);
 });
 
@@ -222,7 +237,7 @@ test("a song: its title, artist and cover read on the device; the player under t
 	await expect(bar.locator(".music-smoke img")).toHaveCount(2);
 	await expect.poll(() => bar.locator(".music-smoke-lit").evaluate((e) => Number((e as HTMLElement).style.opacity || 0)), { timeout: 8000 }).toBeGreaterThan(0.05);
 	// its sender sees it was listened to
-	await expect.poll(async () => (await ann!.db<{ playedAt: string | null }[]>("message", "findMany", { where: { kind: "audio", senderId: ann!.me.id } }))[0]?.playedAt ?? null).not.toBeNull();
+	await expect.poll(async () => (await ann!.db<{ playedAt: string | null }[]>("messageReceipt", "findMany", { where: { userId: ben!.me.id, message: { kind: "audio", senderId: ann!.me.id } } }))[0]?.playedAt ?? null).not.toBeNull();
 
 	// it plays on in another chat, the bar there too; closed, it stops
 	await openChat(B.page, "Cara");

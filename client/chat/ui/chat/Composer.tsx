@@ -1,7 +1,10 @@
 // The message box: text (growing up to seven lines), emoji, reply / edit /
 // forward in progress, pictures and files to send (the text is then the
 // caption), and the send button. Holding the send button offers the other
-// ways to send: a one-time message or a time capsule.
+// ways to send: a one-time message or a time capsule. Selected text can be
+// made bold, italic, struck through, monospace or a spoiler (the bar above
+// the box, or Ctrl/⌘ + B, I, Shift+X, E, Shift+P); in a group, typing "@"
+// suggests its people.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useClickSuppressor } from "../../../shared/lib/hooks";
@@ -21,6 +24,10 @@ import { displayName, withKind } from "../../state/contactModel";
 import { composers, EMPTY_COMPOSER, session } from "../../state/stores";
 import type { SendMode } from "../../state/types";
 import { CapsulePicker } from "./CapsulePicker";
+import { Avatar } from "../../../shared/ui/Avatar";
+import { groups, nameIn } from "../../state/groupModel";
+import { MARK_OF, type FormatStyle } from "../../../../shared/format.ts";
+import type { GroupMember } from "../../../shared/api/types";
 import { EmojiPicker } from "./EmojiPicker";
 
 const MAX_LINES = 7;
@@ -38,6 +45,29 @@ function ModeIcon({ mode }: { mode: SendMode }): ReactNode {
 	if (mode === "one-time") return <Icons.OneTime size={18} />;
 	if (mode === "time-capsule") return <Icons.CapsuleLock size={20} />;
 	return <Icons.Send />;
+}
+
+/** The formatting buttons above the box when text is selected. */
+const FORMAT_BUTTONS: { style: FormatStyle; label: string; text: ReactNode; keys: string }[] = [
+	{ style: "bold", label: "Bold", text: <b>B</b>, keys: "Ctrl+B" },
+	{ style: "italic", label: "Italic", text: <i>I</i>, keys: "Ctrl+I" },
+	{ style: "strike", label: "Strikethrough", text: <s>S</s>, keys: "Ctrl+Shift+X" },
+	{ style: "code", label: "Monospace", text: <code>{"</>"}</code>, keys: "Ctrl+E" },
+	{ style: "spoiler", label: "Spoiler", text: <span className="format-spoiler-icon">▒</span>, keys: "Ctrl+Shift+P" },
+];
+
+/** The "@name" being typed right before the caret (null when there is none). */
+function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+	const m = /(^|[\s(])@([A-Za-z0-9_]{0,30})$/.exec(text.slice(0, caret));
+	return m ? { start: caret - m[2]!.length - 1, query: m[2]!.toLowerCase() } : null;
+}
+
+/** People of a group whose username or name starts with what was typed (not oneself), the best few. */
+function suggestions(members: GroupMember[], query: string, meId: number | null): GroupMember[] {
+	return members
+		.filter((m) => !m.left && !m.person.isDeleted && m.person.id !== meId)
+		.filter((m) => !query || m.person.username.toLowerCase().startsWith(query) || nameIn(m).toLowerCase().split(/\s+/).some((w) => w.startsWith(query)))
+		.slice(0, 6);
 }
 
 /** Enter sends on computers; on touch screens it is a new line. */
@@ -277,6 +307,76 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 		else stopTyping();
 	};
 
+	// ─── Formatting and @-suggestions ──────────────────────────────────
+	const [range, setRange] = useState<{ start: number; end: number; focused: boolean }>({ start: 0, end: 0, focused: false });
+	const [pick, setPick] = useState(0);
+	const [mentionClosed, setMentionClosed] = useState<number | null>(null);
+	const meIdNow = session.get().me?.id ?? null;
+	const groupInfo = useStore(groups, (s) => (row.type === "group" ? (s[convId] ?? null) : null));
+	const mention = range.focused && range.start === range.end ? mentionAt(draft, range.start) : null;
+	const people = mention && groupInfo && mention.start !== mentionClosed ? suggestions(groupInfo.members, mention.query, meIdNow) : [];
+	const showFormat = range.focused && range.end > range.start;
+	useEffect(() => setPick(0), [mention?.query, mention?.start]);
+
+	/**
+	 * Puts the caret (or a selection) at a place in the box, once the text
+	 * there changed: right after it is drawn, before the next key (a key typed
+	 * fast would otherwise land where the caret was).
+	 */
+	const caretAfter = useRef<{ start: number; end: number } | null>(null);
+	const placeCaret = (start: number, end = start) => {
+		selection.current = { start, end };
+		caretAfter.current = { start, end };
+		setRange({ start, end, focused: true });
+	};
+	useLayoutEffect(() => {
+		const want = caretAfter.current;
+		const ta = input.current;
+		if (!want || !ta) return;
+		caretAfter.current = null;
+		ta.focus({ preventScroll: true });
+		ta.setSelectionRange(want.start, want.end);
+	}, [draft]);
+
+	/** Wraps the selection in a style's marks (or takes them away when it already has them). */
+	const applyFormat = (style: FormatStyle) => {
+		const ta = input.current;
+		if (!ta) return;
+		const mark = MARK_OF[style];
+		const value = getComposer(convId).draft;
+		let start = ta.selectionStart;
+		let end = ta.selectionEnd;
+		if (start === end) return;
+		// (spaces at the edges of a selection stay outside the marks)
+		while (start < end && /\s/.test(value[start]!)) start++;
+		while (end > start && /\s/.test(value[end - 1]!)) end--;
+		if (start === end) return;
+		const wrapped = value.slice(start - mark.length, start) === mark && value.slice(end, end + mark.length) === mark;
+		const next = wrapped
+			? value.slice(0, start - mark.length) + value.slice(start, end) + value.slice(end + mark.length)
+			: value.slice(0, start) + mark + value.slice(start, end) + mark + value.slice(end);
+		if (next.length > MAX_LENGTH) return;
+		setDraft(next);
+		const shift = wrapped ? -mark.length : mark.length;
+		placeCaret(start + shift, end + shift);
+	};
+
+	/** Puts someone's @username in place of the "@…" being typed. */
+	const insertMention = (m: GroupMember) => {
+		if (!mention) return;
+		const value = getComposer(convId).draft;
+		const text = `@${m.person.username} `;
+		const next = value.slice(0, mention.start) + text + value.slice(range.start);
+		if (next.length > MAX_LENGTH) return;
+		setDraft(next);
+		placeCaret(mention.start + text.length);
+	};
+
+	const trackRange = (ta: HTMLTextAreaElement, focused = true) => {
+		selection.current = { start: ta.selectionStart, end: ta.selectionEnd };
+		setRange({ start: ta.selectionStart, end: ta.selectionEnd, focused });
+	};
+
 	const cancelAction = () => {
 		if (action?.kind === "edit") patchComposer(convId, { action: null, draft: "" });
 		else patchComposer(convId, { action: null });
@@ -465,6 +565,45 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 					</button>
 				</div>
 			)}
+			{people.length > 0 && (
+				<div className="mention-suggestions" role="listbox" aria-label="People in this group">
+					{people.map((m, i) => (
+						<button
+							key={m.person.id}
+							type="button"
+							role="option"
+							aria-selected={i === pick}
+							className={`mention-suggestion${i === pick ? " active" : ""}`}
+							// (the box keeps the focus and the caret)
+							onPointerDown={(e) => e.preventDefault()}
+							onClick={() => insertMention(m)}
+						>
+							<Avatar name={nameIn(m)} picture={m.person.profilePics[0]} className="mention-avatar" />
+							<span className="mention-name" dir="auto">
+								{nameIn(m)}
+							</span>
+							<span className="mention-username">@{m.person.username}</span>
+						</button>
+					))}
+				</div>
+			)}
+			{showFormat && people.length === 0 && (
+				<div className="format-bar" role="toolbar" aria-label="Format the selected text">
+					{FORMAT_BUTTONS.map((b) => (
+						<button
+							key={b.style}
+							type="button"
+							className={`format-btn format-${b.style}`}
+							aria-label={b.label}
+							title={`${b.label} (${b.keys})`}
+							onPointerDown={(e) => e.preventDefault()}
+							onClick={() => applyFormat(b.style)}
+						>
+							{b.text}
+						</button>
+					))}
+				</div>
+			)}
 			<div ref={emojiArea} className="emoji-area">
 				<button type="button" className="emoji-btn" aria-label="Emoji" aria-expanded={emojiOpen} onClick={() => setEmojiOpen((v) => !v)}>
 					<Icons.Emoji />
@@ -482,13 +621,13 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 				maxLength={MAX_LENGTH}
 				value={draft}
 				enterKeyHint={enterSends() ? "send" : "enter"}
-				onChange={(e) => setDraft(e.target.value)}
-				onBlur={(e) => {
-					selection.current = { start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd };
+				onChange={(e) => {
+					setDraft(e.target.value);
+					trackRange(e.target);
 				}}
-				onSelect={(e) => {
-					selection.current = { start: e.currentTarget.selectionStart, end: e.currentTarget.selectionEnd };
-				}}
+				onBlur={(e) => trackRange(e.currentTarget, false)}
+				onFocus={(e) => trackRange(e.currentTarget)}
+				onSelect={(e) => trackRange(e.currentTarget)}
 				onPaste={(e) => {
 					// a picture pasted into the box is added to send
 					const pasted = [...e.clipboardData.files];
@@ -497,6 +636,34 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 					void addFiles(pasted, "photo");
 				}}
 				onKeyDown={(e) => {
+					// the people suggested for an "@…"
+					if (people.length > 0 && !e.nativeEvent.isComposing) {
+						if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+							e.preventDefault();
+							setPick((i) => (i + (e.key === "ArrowDown" ? 1 : people.length - 1)) % people.length);
+							return;
+						}
+						if (e.key === "Enter" || e.key === "Tab") {
+							e.preventDefault();
+							insertMention(people[Math.min(pick, people.length - 1)]!);
+							return;
+						}
+						if (e.key === "Escape") {
+							e.preventDefault();
+							setMentionClosed(mention?.start ?? null);
+							return;
+						}
+					}
+					// formatting from the keyboard
+					if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+						const k = e.key.toLowerCase();
+						const style: FormatStyle | null = k === "b" && !e.shiftKey ? "bold" : k === "i" && !e.shiftKey ? "italic" : k === "x" && e.shiftKey ? "strike" : k === "e" && !e.shiftKey ? "code" : k === "p" && e.shiftKey ? "spoiler" : null;
+						if (style) {
+							e.preventDefault();
+							applyFormat(style);
+							return;
+						}
+					}
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && enterSends()) {
 						e.preventDefault();
 						send();
@@ -634,7 +801,8 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 			)}
 			{popup && (
 				<div className="send-trigger-popup" role="menu">
-					{([1, 2] as const).map((slot) => (
+					{/* (no one-time messages in a group: who would have opened it, and when?) */}
+					{([1, 2] as const).filter((slot) => !((row.type === "group" || row.type === "channel") && slots[slot] === "one-time")).map((slot) => (
 						<div key={slot} className={`onetime-trigger${slots[slot] === "time-capsule" ? " capsule-trigger" : ""}`} onClick={() => chooseSlot(slot)}>
 							<span className="onetime-trigger-label">{MODE_LABEL[slots[slot]]}</span>
 							<button

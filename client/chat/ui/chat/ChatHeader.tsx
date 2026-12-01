@@ -1,17 +1,25 @@
 // The chat's header: back (with the unread count of other chats), picture,
-// name and, under it, "typing..." or whether they are online / last seen.
-// Tapping it opens the contact's profile.
+// name and, under it, "typing..." or whether they are online / last seen (a
+// group: how many people, or who is typing). Tapping it opens the contact's
+// profile, or the group's info.
 import type { ContactRow } from "../../../shared/api/types";
 import { useNow } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
 import { Avatar } from "../../../shared/ui/Avatar";
 import { Icons } from "../../../shared/ui/icons";
 import { closeChat, openPanel } from "../../services/navigation";
-import { displayName, isDeletedAccount, isOnline, presenceText } from "../../state/contactModel";
-import { contacts, typing } from "../../state/stores";
+import { displayName, isDeletedAccount, isGroup, isOnline, presenceText, rowPicture } from "../../state/contactModel";
+import { groups, memberName } from "../../state/groupModel";
+import { contacts, typers, typing } from "../../state/stores";
 
 export function ChatHeader({ row, withPinnedBar }: { row: ContactRow; withPinnedBar: boolean }) {
 	const isTyping = useStore(typing, (s) => (s[row.conversationId] ?? 0) > Date.now());
+	const group = isGroup(row);
+	const typer = useStore(typers, (s) => s[row.conversationId] ?? null);
+	// (the people's names come with the group's info)
+	useStore(groups, (s) => s[row.conversationId]);
+	const typerName = group && typer !== null ? memberName(row.conversationId, typer) : "";
+	const panel = group ? "group" : "profile";
 	// unread messages in the other chats
 	const elsewhere = useStore(contacts, (s) =>
 		Object.values(s.byConv).reduce((n, r) => (r.conversationId === row.conversationId ? n : n + (r.unreadCount || 0)), 0),
@@ -20,13 +28,13 @@ export function ChatHeader({ row, withPinnedBar }: { row: ContactRow; withPinned
 	const name = displayName(row);
 	// ("last seen 5 minutes ago" moves on by itself)
 	const now = useNow(30_000);
-	const status = isTyping ? "typing..." : presenceText(row, now);
+	const status = isTyping ? (typerName ? `${typerName} is typing...` : "typing...") : presenceText(row, now);
 
 	return (
 		<header
 			className={`chat-header${withPinnedBar ? " chat-header-radius-top" : ""}`}
 			onClick={() => {
-				if (!row.isSaved) openPanel("profile");
+				if (!row.isSaved) openPanel(panel);
 			}}
 		>
 			<span
@@ -62,7 +70,7 @@ export function ChatHeader({ row, withPinnedBar }: { row: ContactRow; withPinned
 				<span className={`chat-profile${online ? " online" : ""}`}>
 					<Avatar
 						name={name}
-						picture={row.contact?.profilePics[0]}
+						picture={rowPicture(row)}
 						className="chat-profile-picture"
 						online={online}
 						deleted={isDeletedAccount(row)}
@@ -88,10 +96,10 @@ export function ChatHeader({ row, withPinnedBar }: { row: ContactRow; withPinned
 					className="visually-hidden"
 					onClick={(e) => {
 						e.stopPropagation();
-						openPanel("profile");
+						openPanel(panel);
 					}}
 				>
-					View profile
+					{group ? "Group info" : "View profile"}
 				</button>
 			)}
 		</header>

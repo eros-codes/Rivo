@@ -258,7 +258,7 @@ function rangeOf(header: string | undefined, size: number): [number, number] | "
 	return [start, end];
 }
 
-const MESSAGE_RULES = { id: true, conversationId: true, senderId: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true, isOneTime: true, playedAt: true } as const;
+const MESSAGE_RULES = { id: true, conversationId: true, senderId: true, isDeleted: true, isTimeCapsule: true, openedAt: true, scheduledFor: true, isOneTime: true } as const;
 
 /**
  * An attachment the caller may read, with its message, or null after
@@ -287,6 +287,12 @@ async function readable(req: Request, res: Response) {
 		}
 		if (isCapsuleLocked(m) && m.senderId !== req.userId) {
 			res.status(403).json({ error: "Not opened yet" });
+			return null;
+		}
+		// (a group that hides its history: a message from before this member joined is not theirs to read)
+		const me = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: row.conversationId, userId: req.userId } }, select: { visibleFromId: true } });
+		if (me && m.id < me.visibleFromId) {
+			res.status(404).json(NOT_FOUND);
 			return null;
 		}
 	}
@@ -369,7 +375,7 @@ router.get("/:id", requireAuth, async (req, res) => {
 			return void res.end();
 		}
 		// a one-time file is used up by being opened: from now on it goes when its recipient leaves the chat
-		if (m && oneTime && m.senderId !== req.userId) await setPlayed(m);
+		if (m && oneTime && m.senderId !== req.userId) await setPlayed(m, req.userId);
 		const parts = readRange(row, start, end);
 		let first: IteratorResult<Buffer>;
 		try {

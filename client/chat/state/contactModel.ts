@@ -3,6 +3,8 @@
 import type { ContactRow, LiveMessage, MessageKind, MessagePreview, Person } from "../../shared/api/types";
 import { timeAgo } from "../../shared/lib/time";
 import { contacts } from "./stores";
+import { parseService, serviceText } from "./groupModel";
+import { plainText } from "../../../shared/format.ts";
 import type { Pending, Section } from "./types";
 
 export const SAVED_NAME = "Saved Messages";
@@ -12,10 +14,22 @@ export function isDeletedAccount(row: ContactRow): boolean {
 	return !row.isSaved && !!row.contact?.isDeleted;
 }
 
+/** A group's or a channel's row (its `contact` is null: `group` says what it is). */
+export const isGroup = (row: ContactRow | null | undefined): boolean => row?.type === "group" || row?.type === "channel";
+/** A channel's row: only its admins post; its posts are the channel's. */
+export const isChannel = (row: ContactRow | null | undefined): boolean => row?.type === "channel";
+
+/** The picture a chat shows: the group's photo, or the person's. */
+export function rowPicture(row: ContactRow | null | undefined): string | undefined {
+	if (!row) return undefined;
+	return isGroup(row) ? (row.group?.photo ?? undefined) : row.contact?.profilePics[0];
+}
+
 /** How the user sees this chat named: Saved Messages, their nickname, or the person's name. */
 export function displayName(row: ContactRow | null | undefined): string {
 	if (!row) return "";
 	if (row.isSaved) return SAVED_NAME;
+	if (isGroup(row)) return row.group?.title ?? "";
 	if (isDeletedAccount(row)) return DELETED_NAME;
 	return row.nickname || row.contact?.name || "";
 }
@@ -23,13 +37,14 @@ export function displayName(row: ContactRow | null | undefined): string {
 /** The person's own name (forwarded labels use it, never a private nickname). */
 export function realName(row: ContactRow | null | undefined): string {
 	if (!row) return "";
+	if (isGroup(row)) return row.group?.title ?? "";
 	if (isDeletedAccount(row)) return DELETED_NAME;
 	return row.contact?.name || row.nickname || "";
 }
 
 /** Online and not hidden by privacy (Saved Messages and deleted accounts never are). */
 export function isOnline(row: ContactRow): boolean {
-	return !row.isSaved && !isDeletedAccount(row) && !!row.contact?.isOnline;
+	return !row.isSaved && !isGroup(row) && !isDeletedAccount(row) && !!row.contact?.isOnline;
 }
 
 /**
@@ -39,6 +54,11 @@ export function isOnline(row: ContactRow): boolean {
  */
 export function presenceText(row: ContactRow, now = Date.now()): string {
 	if (row.isSaved || isDeletedAccount(row)) return "";
+	if (isGroup(row)) {
+		const n = row.group?.memberCount ?? 0;
+		const what = isChannel(row) ? "subscriber" : "member";
+		return n === 1 ? `1 ${what}` : `${n} ${what}s`;
+	}
 	if (row.contact?.isOnline) return "online";
 	return row.contact?.lastSeen ? `last seen ${timeAgo(row.contact.lastSeen, now)}` : "last seen recently";
 }
@@ -54,20 +74,37 @@ export const KIND_PREVIEW: Record<Exclude<MessageKind, "text">, string> = {
 	file: "📎 File",
 	audio: "🎵 Audio",
 	album: "🖼 Album",
+	service: "",
 };
 
 /** A message's line in a preview: its text, and what it holds when it is a file. */
 export function withKind(kind: MessageKind | undefined, text: string | null): string {
-	const t = (text ?? "").replace(/\s+/g, " ").trim();
+	// (without its formatting marks: a spoiler stays hidden)
+	const t = plainText(text ?? "").replace(/\s+/g, " ").trim();
 	if (!kind || kind === "text") return t;
 	const label = KIND_PREVIEW[kind];
 	return t ? `${label.split(" ")[0]} ${t}` : label;
 }
 
-/** The line under a chat's name in the lists. */
-export function previewText(m: Pick<MessagePreview, "senderId" | "text" | "kind" | "isTimeCapsule" | "isLocked" | "openedAt" | "isOneTime"> | null, meId: number | null): string {
+/**
+ * The line under a chat's name in the lists. In a group (`senderName` set)
+ * it says who wrote it ("Ann: hi", "You: hi"), and a line about the group
+ * itself reads as one ("Ann added Ben").
+ */
+export function previewText(
+	m: Pick<MessagePreview, "senderId" | "text" | "kind" | "isTimeCapsule" | "isLocked" | "openedAt" | "isOneTime"> & { senderName?: string | null } | null,
+	meId: number | null,
+	channel = false,
+): string {
 	if (!m) return "";
 	const mine = m.senderId === meId;
+	const who = mine ? "You" : (m.senderName ?? "");
+	if (m.kind === "service") return serviceText(parseService(m.text), who, meId, channel);
+	const line = previewLine(m, mine);
+	return m.senderName !== undefined && m.senderName !== null && who ? `${who}: ${line}` : line;
+}
+
+function previewLine(m: Pick<MessagePreview, "text" | "kind" | "isTimeCapsule" | "isLocked" | "isOneTime">, mine: boolean): string {
 	if (m.isTimeCapsule && !mine) {
 		if (m.isLocked) return LOCKED_CAPSULE_PREVIEW;
 		if (!m.text) return "Time capsule unlocked";
@@ -76,14 +113,15 @@ export function previewText(m: Pick<MessagePreview, "senderId" | "text" | "kind"
 	return withKind(m.kind, m.text);
 }
 
-/** A full message in its list-preview form. */
-export function toPreview(m: LiveMessage): MessagePreview {
+/** A full message in its list-preview form (`senderName`: who wrote it, in a group). */
+export function toPreview(m: LiveMessage, senderName: string | null = null): MessagePreview {
 	return {
 		id: m.id,
 		conversationId: m.conversationId,
 		senderId: m.senderId,
 		text: m.text,
 		kind: m.kind,
+		senderName,
 		createdAt: m.createdAt,
 		isDeleted: false,
 		isEdited: m.isEdited,
@@ -111,7 +149,7 @@ export interface EffectiveLast {
 export function effectiveLast(row: ContactRow, pending: Pending | undefined, meId: number | null): EffectiveLast | null {
 	if (pending && (!row.lastMessage || pending.createdAt >= row.lastMessage.createdAt)) {
 		return {
-			text: withKind((pending.files && pending.files.length > 1 ? "album" : pending.files?.[0]?.kind) ?? pending.forwardKind, pending.text),
+			text: (isGroup(row) && !isChannel(row) ? "You: " : "") + withKind((pending.files && pending.files.length > 1 ? "album" : pending.files?.[0]?.kind) ?? pending.forwardKind, pending.text),
 			at: pending.createdAt,
 			mine: true,
 			seen: false,
@@ -122,9 +160,10 @@ export function effectiveLast(row: ContactRow, pending: Pending | undefined, meI
 	const m = row.lastMessage;
 	if (!m) return null;
 	return {
-		text: previewText(m, meId),
+		text: previewText(m, meId, isChannel(row)),
 		at: m.createdAt,
-		mine: m.senderId === meId,
+		// (a channel's posts have no ticks)
+		mine: m.senderId === meId && !isChannel(row),
 		seen: m.isSeen,
 		pending: false,
 		failed: false,
@@ -145,7 +184,8 @@ export function lastTime(row: ContactRow, pending?: Pending): number {
  */
 export function sectionOf(row: ContactRow, openConvId: number | null, meId: number | null, pending?: Pending): Section {
 	if (row.isArchived && !row.isSaved) return "archived";
-	if (row.isSaved || row.isPinned || row.conversationId === openConvId || row.unreadCount > 0) return "active";
+	// (a group is a chat, never a contact card)
+	if (row.isSaved || isGroup(row) || row.isPinned || row.conversationId === openConvId || row.unreadCount > 0) return "active";
 	if (pending) return "active";
 	const m = row.lastMessage;
 	if (m && m.senderId === meId && !m.isSeen) return "active";
@@ -204,7 +244,7 @@ export function rowById(rowId: number): ContactRow | null {
 
 /** The chat with a person (never Saved Messages). */
 export function rowOfUser(userId: number): ContactRow | null {
-	for (const r of Object.values(contacts.get().byConv)) if (!r.isSaved && r.contactId === userId) return r;
+	for (const r of Object.values(contacts.get().byConv)) if (!r.isSaved && !isGroup(r) && r.contactId === userId) return r;
 	return null;
 }
 
@@ -265,7 +305,7 @@ export function patchPerson(userId: number, patch: Partial<Person>): void {
 		let changed = false;
 		const byConv = { ...s.byConv };
 		for (const [k, r] of Object.entries(byConv)) {
-			if (r.isSaved || r.contactId !== userId || !r.contact) continue;
+			if (r.isSaved || isGroup(r) || r.contactId !== userId || !r.contact) continue;
 			touch(Number(k));
 			byConv[Number(k)] = { ...r, contact: { ...r.contact, ...patch } };
 			changed = true;

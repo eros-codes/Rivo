@@ -102,7 +102,7 @@
 	flex-direction: column;
 	z-index: 1001;
 	list-style: none;
-	max-height: 10rem;
+	max-height: 13.6rem;
 	transition: all 0.3s ease-in-out;
 	overflow: hidden;
 	white-space: nowrap;
@@ -145,7 +145,7 @@
 }
 .settings-list:focus-within {
 	width: 12rem;
-	height: 8rem;
+	height: 13.2rem;
 	transform: translateY(2.8rem);
 	z-index: 3000;
 }
@@ -153,7 +153,9 @@
 	opacity: 1;
 	visibility: visible;
 }
-.settings-list:focus-within .edit-section {
+.settings-list:focus-within .edit-section,
+.settings-list:focus-within .new-group-section,
+.settings-list:focus-within .new-channel-section {
 	opacity: 1;
 	visibility: visible;
 }
@@ -161,7 +163,9 @@
 	opacity: 1;
 	visibility: visible;
 }
-.edit-section {
+.edit-section,
+.new-group-section,
+.new-channel-section {
 	transition: all 0.3s ease-in-out;
 	opacity: 0;
 	visibility: hidden;
@@ -175,12 +179,14 @@
 }
 .settings-list.open{
   width: 12rem;
-  height: 8rem;
+  height: 13.2rem;
   transform: translateY(2.8rem);
   z-index: 300;
 }
 .settings-list.open .settings-section span,
 .settings-list.open .edit-section,
+.settings-list.open .new-group-section,
+.settings-list.open .new-channel-section,
 .settings-list.open .logout-section {
   opacity: 1;
   visibility: visible;
@@ -210,7 +216,7 @@
 	}
 	.settings-list:hover {
 		width: 12rem;
-		height: 8rem;
+		height: 13.2rem;
 		transform: translateY(2.8rem);
 		z-index: 3000;
 	}
@@ -218,7 +224,9 @@
 		opacity: 1;
 		visibility: visible;
 	}
-	.settings-list:hover .edit-section {
+	.settings-list:hover .edit-section,
+	.settings-list:hover .new-group-section,
+	.settings-list:hover .new-channel-section {
 		opacity: 1;
 		visibility: visible;
 	}

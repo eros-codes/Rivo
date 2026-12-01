@@ -11,6 +11,7 @@ import { popLayer, pushLayer } from "../../services/backStack";
 import { FileGone, loadPicture, saveFileWithToast, videoAddress } from "../../services/media";
 import { showToast } from "../../services/feedback";
 import { errorText } from "../../../shared/api/http";
+import { claimSound, releaseSound } from "../../services/sound";
 
 interface Shown {
 	url: string;
@@ -27,8 +28,15 @@ interface Shown {
 }
 
 const viewer = createStore<Shown | null>(null);
+/**
+ * Which ask to show a photo is the last one: an album's photo still loading
+ * when the next was asked for (or the viewer was closed) is not shown when it
+ * arrives.
+ */
+let asked = 0;
 
 function close(): void {
+	asked++;
 	const v = viewer.get();
 	if (!v) return;
 	viewer.set(null);
@@ -45,16 +53,20 @@ export function openViewer(v: Shown): void {
 export async function openGallery(items: WireAttachment[], index: number): Promise<void> {
 	const a = items[index];
 	if (!a) return;
+	const ask = ++asked;
+	// (a step through an open album: closed meanwhile, it stays closed)
+	const stepping = viewer.get() !== null;
 	let url: string;
 	if (a.kind === "video") url = videoAddress(a);
 	else {
 		try {
 			url = await loadPicture(a);
 		} catch (e) {
-			showToast(e instanceof FileGone ? "This photo is no longer available." : errorText(e, "Could not open the photo."), { icon: "error" });
+			if (ask === asked) showToast(e instanceof FileGone ? "This photo is no longer available." : errorText(e, "Could not open the photo."), { icon: "error" });
 			return;
 		}
 	}
+	if (ask !== asked || (stepping && !viewer.get())) return;
 	const shown: Shown = { url, video: a.kind === "video", attachment: a, oneTime: false, gallery: items, index };
 	if (viewer.get()) viewer.set(shown);
 	else openViewer(shown);
@@ -77,6 +89,11 @@ export function MediaViewer() {
 	const v = useStore(viewer, (s) => s);
 	const what = v?.video ? "video" : "photo";
 	const touch = useRef<{ x: number; y: number } | null>(null);
+	const video = useRef<HTMLVideoElement>(null);
+	/** pauses the video (when a song or a voice message starts) */
+	const pauseVideo = useRef(() => video.current?.pause());
+	// (a video closed: it no longer holds the speaker)
+	useEffect(() => () => releaseSound(pauseVideo.current), [v?.url]);
 	useEffect(() => {
 		if (!v?.gallery) return undefined;
 		const onKey = (e: KeyboardEvent) => {
@@ -107,7 +124,9 @@ export function MediaViewer() {
 			}} onContextMenu={(e) => v.oneTime && e.preventDefault()}>
 			{v.video ? (
 				<video
+					ref={video}
 					key={v.url}
+					onPlay={() => claimSound(pauseVideo.current)}
 					src={v.url}
 					controls
 					autoPlay

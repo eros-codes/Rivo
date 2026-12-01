@@ -6,6 +6,11 @@ import { usernameLike } from "./common.ts";
 
 export const PRIVACY = ["everyone", "contacts", "nobody"] as const;
 export type Privacy = (typeof PRIVACY)[number];
+/** Who may start a direct chat with someone. */
+export const MESSAGE_PRIVACY = ["everyone", "contacts"] as const;
+export type MessagePrivacy = (typeof MESSAGE_PRIVACY)[number];
+/** Who may put someone in a group: the same choices. */
+export type GroupPrivacy = MessagePrivacy;
 const privacy = (key: string) => z.enum(PRIVACY, { error: `Invalid value for ${key}` }).optional();
 
 const NAME_ERROR = `Name must be between ${NAME_MIN_LENGTH} and ${NAME_MAX_LENGTH} characters`;
@@ -25,6 +30,8 @@ export const UpdateProfile = z
 		privacyOnline: privacy("privacyOnline"),
 		privacyEmail: privacy("privacyEmail"),
 		privacyProfile: privacy("privacyProfile"),
+		privacyMessages: z.enum(MESSAGE_PRIVACY, { error: "Invalid value for privacyMessages" }).optional(),
+		privacyGroups: z.enum(MESSAGE_PRIVACY, { error: "Invalid value for privacyGroups" }).optional(),
 		// only taking the picture away happens here; uploads go to /me/avatar
 		profilePics: z
 			.tuple([], { error: "Upload pictures through /me/avatar" })
@@ -47,6 +54,12 @@ export const ChangePassword = z.object({
 export const DeleteAccount = z.object({
 	password: z.string({ error: "Password is required" }).min(1, { error: "Password is required" }),
 });
+
+/** Someone by their username (a profile link: /@sara). */
+export const UsernameParam = z.object({ username: usernameLike("Invalid username") });
+
+/** Someone by their id (opening a chat with them, blocking them). */
+export const UserIdParam = z.object({ id: z.coerce.number({ error: "Invalid user id" }).int({ error: "Invalid user id" }).positive({ error: "Invalid user id" }) });
 
 /** Finding people by username ("@sara" works too). */
 export const SearchUsers = z.object({

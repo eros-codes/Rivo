@@ -27,6 +27,7 @@ import { log } from "../utils/logger.ts";
 import { meOf } from "../utils/wire.ts";
 import { codeOf, messageOf } from "../utils/errors.ts";
 import { reply } from "../http/reply.ts";
+import { savedKeyOf } from "../services/conversations.ts";
 
 const router = Router();
 
@@ -245,8 +246,7 @@ router.post("/register", async (req, res) => {
 			// the account and its Saved Messages chat are created together
 			user = await prisma.$transaction(async (tx) => {
 				const created = await tx.user.create({ data: { name: cleanName, email: normalizeEmail(body.email), emailKey: key, username: cleanUsername, passwordHash } });
-				const saved = await tx.conversation.create({ data: { members: { create: [{ userId: created.id }] } } });
-				await tx.contact.create({ data: { ownerId: created.id, contactId: created.id, conversationId: saved.id, isSaved: true } });
+				await tx.conversation.create({ data: { type: "saved", pairKey: savedKeyOf(created.id), members: { create: [{ userId: created.id }] } } });
 				return created;
 			});
 		} catch (e) {

@@ -1,5 +1,5 @@
-// Online state and profile changes, pushed to the people who have the user as
-// a contact, each according to the user's privacy settings and blocks.
+// Online state and profile changes, pushed to the people who have a chat with
+// the user in their list, each according to the user's privacy settings and blocks.
 import prisma from "../prisma.ts";
 import { audienceOf, canSee } from "../utils/privacy.ts";
 import { emitToUser } from "../realtime/registry.ts";
@@ -7,9 +7,13 @@ import { log } from "../utils/logger.ts";
 import { messageOf } from "../utils/errors.ts";
 import { isoOrNull, privacyOf } from "../utils/wire.ts";
 
+/** The people who have a direct chat with this user in their list. */
 async function ownersOf(userId: number): Promise<number[]> {
-	const rows = await prisma.contact.findMany({ where: { contactId: userId, ownerId: { not: userId } }, select: { ownerId: true } });
-	return [...new Set(rows.map((r) => r.ownerId))];
+	const rows = await prisma.conversationMember.findMany({
+		where: { userId: { not: userId }, isHidden: false, leftAt: null, conversation: { type: "direct", members: { some: { userId } } } },
+		select: { userId: true },
+	});
+	return [...new Set(rows.map((r) => r.userId))];
 }
 
 /**

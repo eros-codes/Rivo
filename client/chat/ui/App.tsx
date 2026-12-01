@@ -8,10 +8,13 @@ import { AddContactDialog } from "./dialogs/AddContactDialog";
 import { ArchivedDialog } from "./dialogs/ArchivedDialog";
 import { DeleteAccountDialog } from "./dialogs/DeleteAccountDialog";
 import { DevicesDialog } from "./dialogs/DevicesDialog";
+import { GroupDialogs } from "./dialogs/GroupDialogs";
 import { ConnectionStatus } from "./feedback/ConnectionStatus";
 import { InAppNotifications } from "./feedback/InAppNotifications";
 import { Toaster } from "./feedback/Toaster";
 import { EditProfilePanel } from "./panels/EditProfilePanel";
+import { GroupPanel } from "./panels/GroupPanel";
+import { PersonPanel } from "./panels/PersonPanel";
 import { ProfilePanel } from "./panels/ProfilePanel";
 import { SettingsPanel } from "./panels/SettingsPanel";
 import { PeoplePart } from "./people/PeoplePart";
@@ -27,12 +30,15 @@ export function App() {
 				<ChatPart phone={phone} />
 			</main>
 			<ProfilePanel phone={phone} />
+			<PersonPanel phone={phone} />
+			<GroupPanel phone={phone} />
 			<EditProfilePanel phone={phone} />
 			<SettingsPanel phone={phone} />
 			<AddContactDialog />
 			<ArchivedDialog />
 			<DevicesDialog />
 			<DeleteAccountDialog />
+			<GroupDialogs />
 			{forwarding && <ForwardDialog />}
 			<InAppNotifications />
 			<Toaster />

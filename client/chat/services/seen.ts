@@ -45,6 +45,8 @@ async function flush(): Promise<void> {
 		if (typeof unread === "number") {
 			patchRow(convId, (r) => ({
 				unreadCount: unread,
+				// (how far this user has read: in a group, what is unread is newer than this)
+				lastReadId: Math.max(r.lastReadId, upToId),
 				lastMessage: r.lastMessage && marked.has(r.lastMessage.id) ? { ...r.lastMessage, isSeen: true } : r.lastMessage,
 			}));
 		}

@@ -12,13 +12,15 @@ import { showToast } from "../../services/feedback";
 import { openMenu, toggleSelected } from "../../services/navigation";
 import { discard, retry, sendText } from "../../services/outbox";
 import { sawMessage } from "../../services/seen";
+import { sawPost } from "../../services/views";
 import { loadOlder, loadUntil, prepareChat } from "../../services/sync";
 import { getComposer } from "../../state/composerModel";
-import { displayName, isDeletedAccount } from "../../state/contactModel";
+import { displayName, isChannel, isDeletedAccount, isGroup } from "../../state/contactModel";
+import { groups, nameIn } from "../../state/groupModel";
 import { chats, connection, outbox, ui, undoing, vanishing } from "../../state/stores";
 import { useMeId, useUi } from "../selectors";
 import { MessageSkeletons, TopMessageSkeleton } from "../people/Skeletons";
-import { fromMessage, fromPending, type BubbleData } from "./bubbleData";
+import { fromMessage, fromPending, type BubbleContext, type BubbleData } from "./bubbleData";
 import { MessageBubble, type BubbleHandlers } from "./MessageBubble";
 
 type Item = { kind: "day"; key: string; label: string } | { kind: "unread"; key: string } | { kind: "msg"; key: string; data: BubbleData };
@@ -57,6 +59,17 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 	const pageVisible = usePageVisible();
 	const meId = useMeId();
 	const otherName = row.isSaved ? "" : displayName(row);
+	// (names on messages: a group's; a channel's posts are the channel's)
+	const group = isGroup(row) && !isChannel(row);
+	const channel = isChannel(row);
+	const info = useStore(groups, (s) => (group ? (s[convId] ?? null) : null));
+	// in a group or a channel, unread is by this user's own pointer ("seen" there is by anyone, or nobody)
+	const readUpTo = group || channel ? row.lastReadId : null;
+	const ctx = useMemo<BubbleContext>(() => {
+		const names = new Map((info?.members ?? []).map((m) => [m.person.id, nameIn(m)]));
+		return { meId, saved: row.isSaved, group, channel, nameOf: (id) => (group ? (names.get(id) ?? "") : otherName), readUpTo };
+	}, [meId, row.isSaved, group, channel, info, otherName, readUpTo]);
+	const unreadForMe = (m: LiveMessage) => m.senderId !== meId && m.kind !== "service" && (readUpTo !== null ? m.id > readUpTo : !m.isSeen);
 
 	const ready = cache?.status === "ready";
 	const messages = cache?.messages;
@@ -71,30 +84,29 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 	// ─── Where "Unread messages" goes (fixed for this visit) ─────────────
 	const [anchorId, setAnchorId] = useState<number | null | undefined>(undefined);
 	// decided while rendering (before the first paint of the messages)
-	if (ready && messages && anchorId === undefined) setAnchorId(messages.find((m) => m.senderId !== meId && !m.isSeen)?.id ?? null);
+	if (ready && messages && anchorId === undefined) setAnchorId(messages.find(unreadForMe)?.id ?? null);
 	// older pages can hold earlier unread messages: the line moves up to them (never down)
 	if (ready && messages && typeof anchorId === "number" && messages[0] && messages[0].id < anchorId) {
-		const first = messages.find((m) => m.senderId !== meId && !m.isSeen);
+		const first = messages.find(unreadForMe);
 		if (first && first.id < anchorId) setAnchorId(first.id);
 	}
 	// a message arriving while the app is in the background starts the unread part
 	useEffect(() => {
 		if (anchorId !== null || pageVisible || !messages) return;
-		const first = messages.find((m) => m.senderId !== meId && !m.isSeen);
+		const first = messages.find(unreadForMe);
 		if (first) setAnchorId(first.id);
 	}, [anchorId, pageVisible, messages, meId]);
 
 	// ─── What is shown ───────────────────────────────────────────────────
 	// a message that did not change keeps the same bubble data, so its bubble is not drawn again
-	const bubbleCache = useRef(new WeakMap<LiveMessage, { sig: string; data: BubbleData }>());
+	const bubbleCache = useRef(new WeakMap<LiveMessage, { ctx: BubbleContext; data: BubbleData }>());
 	const items = useMemo<Item[]>(() => {
 		const out: Item[] = [];
-		const sig = `${meId}|${otherName}|${row.isSaved}`;
 		const bubbleOf = (m: LiveMessage): BubbleData => {
 			const hit = bubbleCache.current.get(m);
-			if (hit && hit.sig === sig) return hit.data;
-			const data = fromMessage(m, meId, otherName, row.isSaved);
-			bubbleCache.current.set(m, { sig, data });
+			if (hit && hit.ctx === ctx) return hit.data;
+			const data = fromMessage(m, ctx);
+			bubbleCache.current.set(m, { ctx, data });
 			return data;
 		};
 		if (!messages || clearing) return out;
@@ -109,9 +121,9 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 			out.push({ kind: "msg", key: data.key, data });
 		};
 		for (const m of messages) push(bubbleOf(m));
-		for (const p of pending) push(fromPending(p, meId, otherName));
+		for (const p of pending) push(fromPending(p, ctx));
 		return out;
-	}, [messages, pending, meId, otherName, anchorId, clearing, row.isSaved]);
+	}, [messages, pending, ctx, anchorId, clearing]);
 
 	const byId = useMemo(() => new Map((messages ?? []).map((m) => [m.id, m])), [messages]);
 	const lastKey = items.length ? items[items.length - 1]!.key : null;
@@ -429,6 +441,23 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 		return () => io.disconnect();
 	}, [items, ready, markVisible]);
 
+	// a channel's posts on screen count this reader as one who saw them (old ones too)
+	useEffect(() => {
+		const el = scroller.current;
+		if (!el || !ready || !channel) return undefined;
+		const io = new IntersectionObserver(
+			(entries) => {
+				for (const e of entries) {
+					const id = Number((e.target as HTMLElement).dataset.messageId);
+					if (e.isIntersecting && id) sawPost(convId, id);
+				}
+			},
+			{ root: el, threshold: 0.6 },
+		);
+		el.querySelectorAll('[data-viewable="true"]').forEach((n) => io.observe(n));
+		return () => io.disconnect();
+	}, [items, ready, channel, convId]);
+
 	// back to the app, back online, or done positioning: look again
 	useEffect(() => {
 		if (pageVisible && connected && ready) {
@@ -561,6 +590,11 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 				) : it.kind === "unread" ? (
 					<div key={it.key} className="unread-separator" role="separator" aria-label="Unread messages">
 						<span>Unread messages</span>
+					</div>
+				) : it.data.service !== null ? (
+					// a line about the group itself: not a message anyone can act on (read, though: it counts as unread)
+					<div key={it.key} className={`chat-service${it.data.id !== null && fadingOut[it.data.id] ? " vanishing" : ""}`} data-message-id={it.data.id ?? undefined} data-unseen={it.data.unseen ? "true" : undefined}>
+						<span dir="auto">{it.data.service}</span>
 					</div>
 				) : (
 					<MessageBubble

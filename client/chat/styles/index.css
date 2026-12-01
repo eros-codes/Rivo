@@ -19,6 +19,8 @@
 @import "./selection-toolbar.css";
 @import "./contact-profile.css";
 @import "./search-results.css";
+@import "./people.css";
+@import "./groups.css";
 @import "./edit-profile.css";
 @import "./add-contact.css";
 @import "./avatar-crop.css";

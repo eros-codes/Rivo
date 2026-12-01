@@ -128,11 +128,19 @@ function adoptLocal(f: LocalFile, a: { id: number }): void {
 	} else adoptPicture(a.id, f.url);
 }
 
+/** What this device made for a file that will never be shown (its message deleted meanwhile). */
+function dropLocal(f: LocalFile): void {
+	const urls = [f.url, f.posterUrl].filter((u): u is string => !!u);
+	// (a moment later: the bubble that showed them goes first)
+	if (urls.length) window.setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000);
+}
+
 /** The server has the message: it leaves the outbox and joins the chat. */
 function delivered(m: WireMessage, clientId: string | null = m.clientId ?? null): void {
 	if (clientId) {
 		const list = uploads.get(clientId);
-		if (list && !m.isDeleted) list.forEach((u, i) => m.attachments[i] && adoptLocal(u.file, m.attachments[i]!));
+		if (list && !m.isDeleted) list.forEach((u, i) => (m.attachments[i] ? adoptLocal(u.file, m.attachments[i]!) : dropLocal(u.file)));
+		else list?.forEach((u) => dropLocal(u.file));
 		uploads.delete(clientId);
 		removePending([clientId]);
 	}

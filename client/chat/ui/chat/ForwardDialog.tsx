@@ -6,7 +6,7 @@ import { Dialog } from "../../../shared/ui/Dialog";
 import { Icons } from "../../../shared/ui/icons";
 import { cancelSelection, closeDialog, openChat } from "../../services/navigation";
 import { patchComposer } from "../../state/composerModel";
-import { displayName, isDeletedAccount, sortActive } from "../../state/contactModel";
+import { displayName, isDeletedAccount, sortActive, rowPicture } from "../../state/contactModel";
 import { contacts, ui, undoing } from "../../state/stores";
 
 export function ForwardDialog() {
@@ -42,7 +42,7 @@ export function ForwardDialog() {
 								<Icons.Saved />
 							</div>
 						) : (
-							<Avatar name={displayName(row)} picture={row.contact?.profilePics[0]} className="forwarded-contact-profile" />
+							<Avatar name={displayName(row)} picture={rowPicture(row)} className="forwarded-contact-profile" />
 						)}
 						<span className="forwarded-contact-name" dir="auto">
 							{displayName(row)}

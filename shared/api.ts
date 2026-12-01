@@ -5,16 +5,17 @@
 //
 // Dates travel as ISO strings.
 import type { z } from "zod";
-import type { ChangePassword, DeleteAccount, Privacy, PushSubscriptionInput, PushUnsubscribe, UpdateProfile } from "./schemas/account.ts";
+import type { ChangePassword, DeleteAccount, GroupPrivacy, MessagePrivacy, Privacy, PushSubscriptionInput, PushUnsubscribe, UpdateProfile } from "./schemas/account.ts";
 import type { Login, Logout, Register, RequestPasswordReset, ResetPassword, SendCode, VerifyCode } from "./schemas/auth.ts";
 import type { AddContact, UpdateContact } from "./schemas/contacts.ts";
+import type { AddMembers, AdminRight, CreateGroup, GroupRole, SetMemberRole, UpdateGroup } from "./schemas/groups.ts";
 import type { DeleteMessages, EditMessage, ForwardMessages, SendMessage } from "./schemas/messages.ts";
 import type { CreateAttachment } from "./schemas/media.ts";
 import type { MediaKind } from "./media.ts";
 
 export type { MediaKind };
 
-export type { Privacy };
+export type { AdminRight, GroupPrivacy, GroupRole, MessagePrivacy, Privacy };
 
 /** The signed-in user (GET /api/users/me). */
 export interface Me {
@@ -29,6 +30,8 @@ export interface Me {
 	privacyOnline: Privacy;
 	privacyEmail: Privacy;
 	privacyProfile: Privacy;
+	privacyMessages: MessagePrivacy;
+	privacyGroups: GroupPrivacy;
 	createdAt?: string;
 }
 
@@ -43,6 +46,22 @@ export interface Person {
 	lastSeen: string | null;
 	email: string | null;
 	isDeleted: boolean;
+}
+
+/**
+ * Someone's profile as the signed-in user sees it (GET
+ * /api/users/by-username/:username): the person (privacy applied), whether
+ * they are in this user's address book and under what name, whether this
+ * user blocks them, whether a chat with them may be started, and this user's
+ * row of the chat with them when it is in their list.
+ */
+export interface Profile {
+	person: Person;
+	isContact: boolean;
+	nickname: string | null;
+	isBlocked: boolean;
+	canMessage: boolean;
+	chat: ContactRow | null;
 }
 
 /** A search result (GET /api/users/search), privacy applied. */
@@ -63,6 +82,8 @@ export interface MessagePreview {
 	text: string | null;
 	/** "text" or what is attached (a sealed capsule is always "text" to its recipient) */
 	kind: MessageKind;
+	/** in a group: who wrote it (the list shows "Ann: …"); null elsewhere */
+	senderName: string | null;
 	createdAt: string;
 	isDeleted: boolean;
 	isEdited: boolean;
@@ -76,8 +97,25 @@ export interface MessagePreview {
 }
 
 /** One row of the contact list: a person (or Saved Messages) and the chat with them. */
+/** What a group's row in the list shows of it. */
+export interface GroupSummary {
+	title: string;
+	photo: string | null;
+	memberCount: number;
+	/** this user's place in it */
+	role: GroupRole;
+	rights: AdminRight[];
+}
+/**
+ * A row of the chat list: a direct chat (`contact` is the other person), Saved
+ * Messages (`contact` is the user), or a group (`group`; `contact` null,
+ * `contactId` 0).
+ */
 export interface ContactRow {
 	id: number;
+	type: "direct" | "saved" | "group" | "channel";
+	/** a group's or a channel's */
+	group: GroupSummary | null;
 	ownerId: number;
 	contactId: number;
 	conversationId: number;
@@ -88,7 +126,11 @@ export interface ContactRow {
 	isBlocked: boolean;
 	isArchived: boolean;
 	isSaved: boolean;
+	/** the person is in this user's address book (a chat with someone who is not shows "Add / Block") */
+	isContact: boolean;
 	unreadCount: number;
+	/** how far this user has read (in a group "seen" is by anyone: what is unread for this user is newer than this) */
+	lastReadId: number;
 	contact: Person | null;
 	lastMessage: MessagePreview | null;
 	conversation: { id: number; createdAt: string; lastMessageAt: string | null } | null;
@@ -129,6 +171,10 @@ export interface LiveMessage {
 	replyToText: string | null;
 	forwardedText: string | null;
 	forwardedFrom: string | null;
+	/** a channel post: the admin who wrote it, when the channel signs its posts */
+	signature: string | null;
+	/** a channel post: how many people have seen it (0 elsewhere) */
+	views: number;
 	reactions: Reaction[];
 	createdAt: string;
 	updatedAt: string;
@@ -251,7 +297,17 @@ export interface UploadState {
 }
 
 /** "album": several photos / videos in one message */
-export type MessageKind = "text" | "album" | MediaKind;
+/** "service": a line about the group itself (made, someone added, left, renamed…): its text is a ServiceEvent as JSON. */
+export type MessageKind = "text" | "album" | "service" | MediaKind;
+
+/** What a service message says (its text, as JSON). Names are as they were at that moment. */
+export interface ServiceEvent {
+	e: "created" | "added" | "removed" | "left" | "joined" | "title" | "photo" | "about";
+	/** the people it is about (added, removed) */
+	users?: { id: number; name: string }[];
+	/** the new name ("created", "title") */
+	title?: string;
+}
 
 /** The file of a message, as the people of the chat see it. */
 export interface WireAttachment {
@@ -278,6 +334,80 @@ export interface AttachmentView extends UploadState {
 	/** a 16×16 JPEG (data: URL), for pictures once ready (a video's once it has a poster) */
 	preview: string | null;
 	hasPoster: boolean;
+}
+
+/** Someone in a group, as the signed-in user sees them (privacy applied). */
+export interface GroupMember {
+	person: Person;
+	role: GroupRole;
+	rights: AdminRight[];
+	/** the name this user saved them under, if any */
+	nickname: string | null;
+	joinedAt: string;
+	/** no longer in it (kept: their old messages still need a name) */
+	left: boolean;
+}
+/** A group, for its info page (GET /api/groups/:id). */
+export interface GroupInfo {
+	conversationId: number;
+	type: "group" | "channel";
+	/** a public channel's @name (null: private) */
+	username: string | null;
+	/** a channel: posts show the admin's name */
+	signMessages: boolean;
+	title: string;
+	about: string | null;
+	photo: string | null;
+	historyVisible: boolean;
+	membersCanAdd: boolean;
+	memberCount: number;
+	createdAt: string;
+	myRole: GroupRole;
+	myRights: AdminRight[];
+	/** "/+token", for whoever may add people; null otherwise or when there is no link */
+	inviteLink: string | null;
+	/**
+	 * everyone in it, and those who were (left: true). A channel: its owner
+	 * and admins; its subscribers only for someone with the "members" right
+	 * (the latest 200).
+	 */
+	members: GroupMember[];
+}
+/** Why someone was not put in a group: blocked either way, only their contacts may, account gone, already in it, the group is full, removed by an admin (only an admin brings them back). */
+export type AddRefusal = "blocked" | "privacy" | "gone" | "member" | "full" | "removed";
+export interface AddResult {
+	added: number[];
+	refused: { userId: number; reason: AddRefusal }[];
+}
+/** What an invite link shows before joining. */
+export interface InvitePreview {
+	conversationId: number;
+	type: "group" | "channel";
+	/** a public channel's @name */
+	username: string | null;
+	title: string;
+	about: string | null;
+	photo: string | null;
+	memberCount: number;
+	isMember: boolean;
+}
+
+/** Someone in a group who saw (or listened to) a message, and when. */
+export interface SeenByEntry {
+	person: Person;
+	/** null when it is no longer kept (read before the receipts started, or the time was pruned) */
+	seenAt: string | null;
+	playedAt: string | null;
+}
+/**
+ * Who saw one's own message in a group (GET /api/messages/:id/seen): how many
+ * people, and — in a group of up to 100 people, for a week after it was sent —
+ * who, and when. `people` is null beyond that ("large" | "old").
+ */
+export interface SeenBy {
+	count: number;
+	people: SeenByEntry[] | null;
+	reason: "large" | "old" | null;
 }
 
 /** A plain "done". */
@@ -308,6 +438,28 @@ export interface Endpoints {
 	"PATCH /api/users/me/password": { body: In<typeof ChangePassword>; response: Done & { signedOut: number } };
 	"DELETE /api/users/me": { body: In<typeof DeleteAccount>; response: Done };
 	"GET /api/users/search": { response: PersonFound[] };
+	"GET /api/users/by-username/:username": { response: Profile };
+	"POST /api/users/:id/chat": { response: ContactRow };
+	"PUT /api/users/:id/block": { response: Done };
+	"DELETE /api/users/:id/block": { response: Done };
+
+	"POST /api/groups": { body: In<typeof CreateGroup>; response: { row: ContactRow } & AddResult };
+	"GET /api/groups/:id": { response: GroupInfo };
+	"PATCH /api/groups/:id": { body: In<typeof UpdateGroup>; response: GroupInfo };
+	"DELETE /api/groups/:id": { response: Done };
+	"POST /api/groups/:id/photo": { body: FormData; response: { url: string } };
+	"DELETE /api/groups/:id/photo": { response: Done };
+	"POST /api/groups/:id/members": { body: In<typeof AddMembers>; response: AddResult };
+	"PATCH /api/groups/:id/members/:userId": { body: In<typeof SetMemberRole>; response: GroupMember };
+	"DELETE /api/groups/:id/members/:userId": { response: Done };
+	"POST /api/groups/:id/leave": { response: Done };
+	"POST /api/groups/:id/invite": { response: { inviteLink: string } };
+	"DELETE /api/groups/:id/invite": { response: Done };
+	"GET /api/groups/join/:token": { response: InvitePreview };
+	"GET /api/groups/search": { response: InvitePreview[] };
+	"GET /api/groups/by-username/:username": { response: InvitePreview };
+	"POST /api/groups/:id/join": { response: ContactRow };
+	"POST /api/groups/join/:token": { response: ContactRow };
 
 	"GET /api/sessions": { response: { sessions: DeviceSession[] } };
 	"POST /api/sessions/revoke-others": { response: Done & { revoked: number } };
@@ -332,6 +484,7 @@ export interface Endpoints {
 	"DELETE /api/messages/:id": { response: Done };
 	"POST /api/messages/:id/pin": { response: Pinned };
 	"POST /api/messages/:id/played": { response: Done & { playedAt: string } };
+	"GET /api/messages/:id/seen": { response: SeenBy };
 
 	// (the file itself, GET /api/attachments/:id, is not JSON)
 	"POST /api/attachments": { body: In<typeof CreateAttachment>; response: AttachmentView };

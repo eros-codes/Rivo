@@ -1,6 +1,6 @@
 // "typing..." both ways: telling the other person while this user types, and
 // showing it while they do (it also goes away by itself if "stop" is lost).
-import { typing } from "../state/stores";
+import { typers, typing } from "../state/stores";
 import * as realtime from "./realtime";
 
 const SHOW_MS = 6000;
@@ -10,11 +10,12 @@ const IDLE_MS = 2000;
 // ─── Showing ──────────────────────────────────────────────────────────────
 const hideTimers = new Map<number, number>();
 
-export function setTyping(convId: number, on: boolean): void {
+export function setTyping(convId: number, on: boolean, userId: number | null = null): void {
 	const t = hideTimers.get(convId);
 	if (t !== undefined) window.clearTimeout(t);
 	hideTimers.delete(convId);
 	if (on) {
+		if (userId !== null) typers.set((s) => (s[convId] === userId ? s : { ...s, [convId]: userId }));
 		typing.set((s) => ({ ...s, [convId]: Date.now() + SHOW_MS }));
 		hideTimers.set(
 			convId,

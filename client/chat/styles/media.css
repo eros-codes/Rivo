@@ -1211,8 +1211,10 @@ button.onetime-cover:active .onetime-eye {
 .music-bar.expanded .music-expanded {
 	color: rgba(255, 255, 255, 0.9);
 }
+/* (absolute: a tall picture must not make its square place taller; it is cropped to fit) */
 .music-cover-big {
-	position: relative;
+	position: absolute;
+	inset: 0;
 	width: 100%;
 	height: 100%;
 	border-radius: 0.5rem;

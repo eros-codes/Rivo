@@ -1,6 +1,9 @@
 // Text helpers: links in messages, writing direction, initials.
 
-export type TextPart = { kind: "text"; text: string } | { kind: "link"; text: string; href: string };
+export type TextPart = { kind: "text"; text: string } | { kind: "link"; text: string; href: string } | { kind: "mention"; text: string; username: string };
+
+// a word that is someone's @username (the same rule as a username: 3–30 letters, digits, "_")
+const MENTION_RE = /^@([A-Za-z0-9_]{3,30})$/;
 
 // a word that is a web address: "https://…", "http://…" or "www.…"
 const LINK_RE = /^(?:https?:\/\/[^\s]+|www\.[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/?#][^\s]*)?)$/i;
@@ -11,7 +14,7 @@ const LEADING_RE = /^[(\[{<«“‘"']+/;
 
 const count = (s: string, ch: string) => s.split(ch).length - 1;
 
-/** Splits text into plain parts and links (only http(s) addresses become links). */
+/** Splits text into plain parts, links (only http(s) addresses) and @usernames. */
 export function linkify(text: string): TextPart[] {
 	const parts: TextPart[] = [];
 	const push = (kind: "text", t: string) => {
@@ -34,6 +37,13 @@ export function linkify(text: string): TextPart[] {
 		while (tail.startsWith(")") && count(core, "(") > count(core, ")")) {
 			core += ")";
 			tail = tail.slice(1);
+		}
+		const mention = core ? MENTION_RE.exec(core) : null;
+		if (mention) {
+			push("text", lead);
+			parts.push({ kind: "mention", text: core, username: mention[1]! });
+			push("text", tail);
+			continue;
 		}
 		if (core && LINK_RE.test(core)) {
 			const href = /^https?:\/\//i.test(core) ? core : `https://${core}`;

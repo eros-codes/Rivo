@@ -1,12 +1,15 @@
 // Search results: matching contacts (from the list here) and matching
 // messages (searched on the server, newest first).
 import { useEffect, useMemo, useState } from "react";
-import { messagesApi } from "../../../shared/api/endpoints";
+import { groupsApi, messagesApi, usersApi } from "../../../shared/api/endpoints";
+import { openJoin } from "../../services/groups";
+import { USER_SEARCH_MIN } from "../../../../shared/limits.ts";
+import { Avatar } from "../../../shared/ui/Avatar";
 import { ApiError } from "../../../shared/api/http";
-import type { SearchHit } from "../../../shared/api/types";
+import type { InvitePreview, PersonFound, SearchHit } from "../../../shared/api/types";
 import { useStore } from "../../../shared/lib/store";
 import { normalizeForSearch } from "../../../shared/lib/text";
-import { closeSearch, openChat } from "../../services/navigation";
+import { closeSearch, openChat, openPerson } from "../../services/navigation";
 import { displayName } from "../../state/contactModel";
 import { contacts } from "../../state/stores";
 import type { BubbleData } from "../chat/bubbleData";
@@ -48,6 +51,10 @@ function hitBubble(h: SearchHit, meId: number | null): BubbleData {
 		reply: null,
 		forwardedFrom: null,
 		reactions: [],
+		sender: null,
+		service: null,
+		signature: null,
+		views: null,
 		status: mine ? (h.isSeen ? "seen" : "sent") : null,
 		error: null,
 		unseen: false,
@@ -90,6 +97,40 @@ export function SearchResults({ query }: { query: string }) {
 		return () => ctrl.abort();
 	}, [query]);
 
+	// people on Rivo by the start of their username (not the ones in the list already)
+	const [others, setOthers] = useState<PersonFound[]>([]);
+	useEffect(() => {
+		const name = query.trim().replace(/^@/, "");
+		if (name.length < USER_SEARCH_MIN) {
+			setOthers([]);
+			return undefined;
+		}
+		const ctrl = new AbortController();
+		usersApi
+			.search(name, ctrl.signal)
+			.then((found) => setOthers(found))
+			.catch(() => setOthers([]));
+		return () => ctrl.abort();
+	}, [query]);
+	const listed = new Set(Object.values(byConv).map((r) => r.contact?.username.toLowerCase()));
+	const newPeople = others.filter((p) => !listed.has(p.username.toLowerCase()));
+
+	// public channels by the start of their @name (not the ones this user is in)
+	const [channels, setChannels] = useState<InvitePreview[]>([]);
+	useEffect(() => {
+		const name = query.trim().replace(/^@/, "");
+		if (name.length < USER_SEARCH_MIN) {
+			setChannels([]);
+			return undefined;
+		}
+		const ctrl = new AbortController();
+		groupsApi
+			.search(name, ctrl.signal)
+			.then((found) => setChannels(found.filter((c) => !c.isMember)))
+			.catch(() => setChannels([]));
+		return () => ctrl.abort();
+	}, [query]);
+
 	const go = (convId: number, messageId: number | null) => {
 		closeSearch();
 		openChat(convId, { focusMessageId: messageId });
@@ -108,6 +149,56 @@ export function SearchResults({ query }: { query: string }) {
 					)}
 				</div>
 			</section>
+			{newPeople.length > 0 && (
+				<section className="search-people-section" aria-label="People found">
+					<h4 className="guid">People</h4>
+					<div className="search-people-list">
+						{newPeople.map((p) => (
+							<button key={p.id} type="button" className="search-person" onClick={() => {
+								// (the search ends first, as with a chat: the profile is not a layer above it)
+								closeSearch();
+								openPerson(p.username);
+							}}>
+								<Avatar name={p.name} picture={p.profilePics[0]} className="search-person-avatar" />
+								<span className="search-person-names">
+									<span className="search-person-name" dir="auto">
+										{p.name}
+									</span>
+									<span className="search-person-username">@{p.username}</span>
+								</span>
+							</button>
+						))}
+					</div>
+				</section>
+			)}
+			{channels.length > 0 && (
+				<section className="search-people-section" aria-label="Channels found">
+					<h4 className="guid">Channels</h4>
+					<div className="search-people-list">
+						{channels.map((c) => (
+							<button
+								key={c.conversationId}
+								type="button"
+								className="search-person search-channel"
+								onClick={() => {
+									closeSearch();
+									openJoin(`@${c.username}`);
+								}}
+							>
+								<Avatar name={c.title} picture={c.photo ?? undefined} className="search-person-avatar" />
+								<span className="search-person-names">
+									<span className="search-person-name" dir="auto">
+										{c.title}
+									</span>
+									<span className="search-person-username">
+										@{c.username} · {c.memberCount === 1 ? "1 subscriber" : `${c.memberCount} subscribers`}
+									</span>
+								</span>
+							</button>
+						))}
+					</div>
+				</section>
+			)}
 			<section className="search-messages-section" aria-label="Messages found">
 				<h4 className="guid">Conversations</h4>
 				<div className="search-messages-list">

@@ -31,6 +31,8 @@ interface MeFields {
 	privacyOnline: string;
 	privacyEmail: string;
 	privacyProfile: string;
+	privacyMessages: string;
+	privacyGroups: string;
 	isOnline?: boolean;
 	lastSeen?: Date | null;
 	createdAt?: Date;
@@ -48,6 +50,8 @@ export function meOf(u: MeFields): Me {
 		privacyOnline: privacyOf(u.privacyOnline),
 		privacyEmail: privacyOf(u.privacyEmail, "contacts"),
 		privacyProfile: privacyOf(u.privacyProfile),
+		privacyMessages: u.privacyMessages === "contacts" ? "contacts" : "everyone",
+		privacyGroups: u.privacyGroups === "contacts" ? "contacts" : "everyone",
 	};
 	if (u.isOnline !== undefined) me.isOnline = u.isOnline;
 	if (u.lastSeen !== undefined) me.lastSeen = isoOrNull(u.lastSeen);

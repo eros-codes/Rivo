@@ -6,7 +6,7 @@ import { useStore } from "../../../shared/lib/store";
 import { Avatar } from "../../../shared/ui/Avatar";
 import { dismissNotice } from "../../services/feedback";
 import { openChat } from "../../services/navigation";
-import { displayName, isDeletedAccount } from "../../state/contactModel";
+import { displayName, isDeletedAccount, rowPicture } from "../../state/contactModel";
 import { notices } from "../../state/stores";
 import type { InAppNotice } from "../../state/types";
 import { useRow } from "../selectors";
@@ -122,7 +122,7 @@ function Banner({ notice }: { notice: InAppNotice }) {
 			}}
 		>
 			<div className="notif-card">
-				<Avatar name={title} picture={row?.contact?.profilePics[0]} className="notif-avatar" deleted={row ? isDeletedAccount(row) : false} />
+				<Avatar name={title} picture={rowPicture(row)} className="notif-avatar" deleted={row ? isDeletedAccount(row) : false} />
 				<div className="notif-body">
 					<div className="notif-title" dir="auto">
 						{title}

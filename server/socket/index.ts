@@ -12,7 +12,7 @@ import { loadSession, parseCookies, readToken, touchSession, type LiveSession } 
 import { ClientEventSchemas, type ClientAcks, type ClientEventName, type ClientPayload } from "../../shared/events.ts";
 import { check, type Checked } from "../http/validate.ts";
 import { batchCost, RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
-import { blockState, getRecipientsCached, isMember } from "../services/caches.ts";
+import { blockState, channelRoom, chatTypeOf, getRecipientsCached, isMember, userRoom } from "../services/caches.ts";
 import { broadcastPresence } from "../services/presence.ts";
 import {
 	addSocket,
@@ -29,6 +29,7 @@ import {
 	editMessageAs,
 	forwardMessagesAs,
 	markSeenAs,
+	markViewedAs,
 	reactAs,
 	sendMessageAs,
 	togglePinAs,
@@ -184,6 +185,15 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 			offlineTimers.delete(userId);
 		}
 
+		// this user's devices (a channel's room leaves the poster's own out), and their channels' rooms
+		socket.join(userRoom(userId));
+		prisma.conversationMember
+			.findMany({ where: { userId, leftAt: null, conversation: { type: "channel" } }, select: { conversationId: true } })
+			.then((rows) => {
+				for (const r of rows) socket.join(channelRoom(r.conversationId));
+			})
+			.catch((e: unknown) => log.error("joining channel rooms failed", messageOf(e) || e));
+
 		(async () => {
 			try {
 				await prisma.user.update({ where: { id: userId }, data: { isOnline: true } });
@@ -234,6 +244,8 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 		action("messages:delete", (p) => batchCost(sizeOf(p, "messageIds"), 10), (data) => deleteMessagesAs(actor(), data));
 		action("message:pin", 1, (data) => togglePinAs(actor(), data));
 		action("reaction:add", 1, (data) => reactAs(actor(), data));
+		// (a screenful of a channel's posts at a time: cheap, but each is a write)
+		action("messages:viewed", (p) => batchCost(sizeOf(p, "messageIds"), 50), (data) => markViewedAs(actor(), data));
 
 		on("message:seen", async (payload: unknown, cb: unknown) => {
 			const reply = answer<"message:seen">(cb);
@@ -261,6 +273,8 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 			if (now - (socket.data.typingAt.get(key) || 0) < S.typingThrottleMs) return;
 			socket.data.typingAt.set(key, now);
 			(async () => {
+				// (a channel: only its admins post, and nobody is told who reads it)
+				if ((await chatTypeOf(convId)) === "channel") return;
 				if (!(await isMember(convId, userId))) return;
 				const { blockedByMe, blockedByOther } = blockState(await getRecipientsCached(convId), userId);
 				if (blockedByMe || blockedByOther) return;

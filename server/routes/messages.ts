@@ -1,5 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import prisma from "../prisma.ts";
+import { seenBy, withReadState } from "../services/conversations.ts";
+import { getMembersCached, isMember } from "../services/caches.ts";
+import { CONTACT_USER_SELECT } from "../services/contacts.ts";
+import { applyPrivacy, relationsFor } from "../utils/privacy.ts";
 import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { DeleteMessages, EditMessage, ForwardMessages, MessageParam, SearchMessages, SendMessage } from "../../shared/schemas/messages.ts";
@@ -19,7 +23,7 @@ import {
 import { batchCost, RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { log } from "../utils/logger.ts";
 import { iso, isoOrNull } from "../utils/wire.ts";
-import type { SearchHit } from "../../shared/api.ts";
+import type { SearchHit, SeenByEntry } from "../../shared/api.ts";
 import { reply } from "../http/reply.ts";
 
 const router = Router();
@@ -51,7 +55,8 @@ setInterval(() => {
 /** A batch of messages for the search, newest first, older than `cursor`. */
 function searchBatch(convIds: number[], cursor: number | null, take: number) {
 	return prisma.message.findMany({
-		where: { conversationId: { in: convIds }, isDeleted: false, ...(cursor ? { id: { lt: cursor } } : {}) },
+		// (a line about a group itself is not something anyone wrote)
+		where: { conversationId: { in: convIds }, isDeleted: false, kind: { not: "service" }, ...(cursor ? { id: { lt: cursor } } : {}) },
 		orderBy: { id: "desc" },
 		take,
 		select: {
@@ -66,7 +71,6 @@ function searchBatch(convIds: number[], cursor: number | null, take: number) {
 			createdAt: true,
 			isEdited: true,
 			isPinned: true,
-			isSeen: true,
 			isOneTime: true,
 			isTimeCapsule: true,
 			scheduledFor: true,
@@ -86,9 +90,10 @@ router.get("/search", requireAuth, async (req, res) => {
 	const MAX_RESULTS = 50;
 	const BATCH = 1000;
 	try {
-		// only chats this user still has in their list
-		const rows = await prisma.contact.findMany({ where: { ownerId: req.userId }, select: { conversationId: true } });
+		// only chats this user still has in their list (and only what they may see of each)
+		const rows = await prisma.conversationMember.findMany({ where: { userId: req.userId, isHidden: false, leftAt: null }, select: { conversationId: true, visibleFromId: true } });
 		const convIds = [...new Set(rows.map((r) => r.conversationId))];
+		const visibleFrom = new Map(rows.map((r) => [r.conversationId, r.visibleFromId]));
 		if (convIds.length === 0) return void reply(res, "GET /api/messages/search", { results: [], truncated: false });
 
 		const results: SearchHit[] = [];
@@ -104,6 +109,7 @@ router.get("/search", requireAuth, async (req, res) => {
 			cursor = batch[batch.length - 1]?.id ?? null;
 			for (const m of batch) {
 				if (results.length >= MAX_RESULTS) break;
+				if (m.id < (visibleFrom.get(m.conversationId) ?? 0)) continue;
 				const mine = m.senderId === req.userId;
 				// locked capsules and other people's one-time messages stay hidden
 				if (!mine && (isCapsuleLocked(m, now) || m.isOneTime)) continue;
@@ -118,7 +124,7 @@ router.get("/search", requireAuth, async (req, res) => {
 					createdAt: iso(m.createdAt),
 					isEdited: m.isEdited,
 					isPinned: m.isPinned,
-					isSeen: m.isSeen,
+					isSeen: false,
 					isOneTime: m.isOneTime,
 					isTimeCapsule: m.isTimeCapsule,
 					isLocked: false,
@@ -128,6 +134,9 @@ router.get("/search", requireAuth, async (req, res) => {
 			}
 			if (batch.length < BATCH) break;
 		}
+		// (seen by someone else: from the pointers)
+		const states = await withReadState(results.map((r) => ({ id: r.id, conversationId: r.conversationId, senderId: r.senderId, createdAt: new Date(r.createdAt) })));
+		for (const r of results) r.isSeen = states.find((s) => s.id === r.id)?.isSeen ?? false;
 		return void reply(res, "GET /api/messages/search", { results, truncated: scanned >= config.rate.search.maxScan });
 	} catch (e) {
 		log.error("search failed", e);
@@ -205,6 +214,41 @@ router.post("/:id/pin", requireAuth, async (req, res) => {
 // The recipient played or opened a file (a voice message's "listened").
 // Not out of the budget: it happens once per message, and only as often as
 // files arrive.
+// ─── Who saw it (one's own message, in a group) ───────────────────────────
+router.get("/:id/seen", requireAuth, async (req, res) => {
+	const params = parse(res, MessageParam, req.params);
+	if (!params) return;
+	try {
+		const m = await prisma.message.findUnique({
+			where: { id: params.id },
+			select: { id: true, conversationId: true, senderId: true, createdAt: true, isDeleted: true, kind: true, conversation: { select: { type: true } } },
+		});
+		if (!m || m.isDeleted || !(await isMember(m.conversationId, req.userId))) return void res.status(404).json({ error: "Message not found" });
+		// (only its sender asks; a direct chat has its ticks, a line about the group is nobody's)
+		if (m.senderId !== req.userId) return void res.status(403).json({ error: "Only its sender can see who saw it" });
+		if (m.conversation.type !== "group" || m.kind === "service") return void res.status(400).json({ error: "Only in a group" });
+		const found = await seenBy(m, (await getMembersCached(m.conversationId)).length);
+		let people: SeenByEntry[] | null = null;
+		if (found.receipts) {
+			const [users, rel] = await Promise.all([
+				prisma.user.findMany({ where: { id: { in: found.ids } }, select: CONTACT_USER_SELECT }),
+				relationsFor(req.userId, found.ids),
+			]);
+			people = users.map((u) => {
+				const seen = applyPrivacy(u, rel.get(u.id));
+				const r = found.receipts!.find((x) => x.userId === u.id);
+				return { person: { ...seen, lastSeen: isoOrNull(seen.lastSeen) }, seenAt: isoOrNull(r?.seenAt ?? null), playedAt: isoOrNull(r?.playedAt ?? null) };
+			});
+			// the latest first; those without a time kept last
+			people.sort((a, b) => (b.seenAt ?? "").localeCompare(a.seenAt ?? ""));
+		}
+		return void reply(res, "GET /api/messages/:id/seen", { count: found.ids.length, people, reason: found.reason });
+	} catch (e) {
+		log.error("GET /messages/:id/seen failed", e);
+		return void res.status(500).json({ error: "Server error" });
+	}
+});
+
 router.post("/:id/played", requireAuth, async (req, res) => {
 	const params = parse(res, MessageParam, req.params);
 	if (!params) return;

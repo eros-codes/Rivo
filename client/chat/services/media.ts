@@ -357,11 +357,33 @@ export class FileGone extends Error {}
 const pictures = new Map<number, string>();
 const MAX_PICTURES = 60;
 
+/**
+ * Pictures something keeps showing for a long time (the playing song's cover:
+ * the bar is drawn again in every chat, the lock screen shows it) are not
+ * dropped while held, however many pictures come after them.
+ */
+const held = new Set<number>();
+
+/** Keeps a picture (by its key in the cache) from being dropped, until let go. */
+export function holdPicture(id: number): void {
+	held.add(id);
+}
+export function letGoPicture(id: number): void {
+	held.delete(id);
+	trim();
+}
+
 function remember(id: number, url: string): void {
 	pictures.delete(id);
 	pictures.set(id, url);
-	while (pictures.size > MAX_PICTURES) {
-		const [oldId, oldUrl] = pictures.entries().next().value as [number, string];
+	trim();
+}
+
+/** Drops the oldest pictures beyond the cap (never a held one). */
+function trim(): void {
+	for (const [oldId, oldUrl] of pictures) {
+		if (pictures.size - held.size <= MAX_PICTURES) return;
+		if (held.has(oldId)) continue;
 		pictures.delete(oldId);
 		URL.revokeObjectURL(oldUrl);
 	}
@@ -402,6 +424,8 @@ export function cachedPicture(id: number): string | null {
 /** The picture this device sent becomes the message's (no download of what it already has). */
 export function adoptPicture(id: number, url: string): void {
 	if (!pictures.has(id)) remember(id, url);
+	// (already here: this copy is not needed, a moment later, once nothing shows it)
+	else if (pictures.get(id) !== url) window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function fetchBytes(id: number, signal?: AbortSignal): Promise<ArrayBuffer> {
@@ -468,20 +492,31 @@ export async function loadSound(a: WireAttachment, { keep = true, signal }: { ke
 	if (hit) return hit;
 	const bytes = await fetchBytes(a.id, signal);
 	const url = URL.createObjectURL(new Blob([bytes], { type: soundType(a.mime) }));
-	if (keep) {
-		sounds.set(a.id, url);
-		while (sounds.size > MAX_SOUNDS) {
-			const [oldId, oldUrl] = sounds.entries().next().value as [number, string];
-			sounds.delete(oldId);
-			URL.revokeObjectURL(oldUrl);
-		}
+	if (!keep) return url;
+	// (fetched twice at once: the first one kept is the one used, the other let go)
+	const kept = sounds.get(a.id);
+	if (kept) {
+		URL.revokeObjectURL(url);
+		return kept;
 	}
+	rememberSound(a.id, url);
 	return url;
+}
+
+/** Keeps a sound, dropping the oldest beyond the cap. */
+function rememberSound(id: number, url: string): void {
+	sounds.set(id, url);
+	while (sounds.size > MAX_SOUNDS) {
+		const [oldId, oldUrl] = sounds.entries().next().value as [number, string];
+		sounds.delete(oldId);
+		URL.revokeObjectURL(oldUrl);
+	}
 }
 
 /** The voice message this device sent becomes the message's sound. */
 export function adoptSound(id: number, url: string): void {
-	if (!sounds.has(id)) sounds.set(id, url);
+	if (!sounds.has(id)) rememberSound(id, url);
+	else if (sounds.get(id) !== url) window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** A file name that is safe to save under (no folders, no control characters). */

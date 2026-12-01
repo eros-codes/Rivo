@@ -30,6 +30,8 @@ export function msg(id: number, over: Partial<LiveMessage> = {}): LiveMessage {
 		replyToText: null,
 		forwardedText: null,
 		forwardedFrom: null,
+		signature: null,
+		views: 0,
 		reactions: [],
 		createdAt: at(id),
 		updatedAt: at(id),
@@ -63,6 +65,7 @@ export function preview(id: number, over: Partial<MessagePreview> = {}): Message
 		senderId: 2,
 		text: `m${id}`,
 		kind: "text",
+		senderName: null,
 		createdAt: at(id),
 		isDeleted: false,
 		isEdited: false,
@@ -80,6 +83,8 @@ export function preview(id: number, over: Partial<MessagePreview> = {}): Message
 export function row(conversationId: number, over: Partial<ContactRow> = {}): ContactRow {
 	return {
 		id: conversationId * 10,
+		type: over.isSaved ? "saved" : "direct",
+		group: null,
 		ownerId: 1,
 		contactId: conversationId + 100,
 		conversationId,
@@ -90,7 +95,9 @@ export function row(conversationId: number, over: Partial<ContactRow> = {}): Con
 		isBlocked: false,
 		isArchived: false,
 		isSaved: false,
+		isContact: true,
 		unreadCount: 0,
+		lastReadId: 0,
 		contact: {
 			id: conversationId + 100,
 			name: `Person ${conversationId}`,

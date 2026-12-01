@@ -1,0 +1,451 @@
+/* Groups (docs/CONVERSATIONS-V2.md §10): lines about the group in its chat,
+   who wrote a message, making a group and picking people, its info page,
+   an invite link before joining. */
+
+/* "Ann added Ben": in the middle of the chat, like a day label */
+.chat-service {
+	display: flex;
+	justify-content: center;
+	width: 100%;
+	padding: 0.3rem 0;
+	user-select: none;
+}
+.chat-service span {
+	max-width: 85%;
+	font-size: 0.78rem;
+	text-align: center;
+	color: var(--chat-time);
+	background: var(--glass-bg-input-color);
+	padding: 0.25rem 0.8rem;
+	border-radius: 1rem;
+}
+.chat-service.vanishing {
+	opacity: 0;
+	transition: opacity 0.3s;
+}
+
+/* who wrote a message in a group */
+.chat-sender {
+	font-size: 0.8rem;
+	font-weight: 600;
+	margin-bottom: 0.15rem;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* making a group, adding people */
+.group-dialog .add-contact-body {
+	gap: 0.75rem;
+}
+.group-dialog-hint {
+	margin: 0;
+	font-size: 0.8rem;
+	color: var(--chat-time);
+}
+.people-picker {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+.people-picker-filter {
+	background: var(--glass-bg-input-color);
+	border: 1px solid var(--glass-input-border-color);
+	border-radius: 0.6rem;
+	padding: 0.5rem 0.8rem;
+	color: var(--text-main-color);
+	font-size: 16px;
+	outline: none;
+}
+.people-picker-filter:focus {
+	border-color: var(--accent);
+}
+.people-picker-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+	max-height: min(45vh, 22rem);
+	overflow-y: auto;
+}
+.people-picker-empty {
+	margin: 0.5rem 0;
+	font-size: 0.85rem;
+	text-align: center;
+	color: var(--chat-time);
+}
+.people-picker-item {
+	display: flex;
+	align-items: center;
+	gap: 0.7rem;
+	width: 100%;
+	padding: 0.4rem 0.5rem;
+	border: none;
+	border-radius: 0.8rem;
+	background: transparent;
+	color: var(--text-main-color);
+	text-align: start;
+	font: inherit;
+	cursor: pointer;
+}
+.people-picker-item:hover,
+.people-picker-item.picked {
+	background: rgba(127, 127, 127, 0.12);
+}
+.people-picker-avatar {
+	flex: none;
+	width: 2.4rem;
+	height: 2.4rem;
+}
+.people-picker-names,
+.group-member-names {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	flex: 1;
+}
+.people-picker-name,
+.group-member-name {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.people-picker-username,
+.group-member-username {
+	font-size: 0.78rem;
+	color: var(--chat-time);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.people-picker-check {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 1.4rem;
+	height: 1.4rem;
+	border-radius: 50%;
+	border: 2px solid var(--chat-time);
+	color: white;
+}
+.people-picker-item.picked .people-picker-check {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+.people-picker-check svg {
+	width: 0.9rem;
+	height: 0.9rem;
+}
+
+/* an invite link opened: the group, then Join */
+.join-body {
+	align-items: center;
+	text-align: center;
+}
+.join-avatar {
+	width: 5rem;
+	height: 5rem;
+	font-size: 2rem;
+}
+.join-count,
+.join-about {
+	margin: 0;
+	font-size: 0.85rem;
+	color: var(--chat-time);
+}
+.join-body .add-contact-actions {
+	align-self: stretch;
+}
+
+/* a group's info page */
+.contact-detail-pic .detail-picture .group-photo-btn {
+	position: absolute;
+	top: auto;
+	left: auto;
+	right: -0.2rem;
+	bottom: -0.2rem;
+	display: grid;
+	place-items: center;
+	width: 2.4rem;
+	height: 2.4rem;
+	border-radius: 50%;
+	border: 2px solid var(--background-color);
+	background: var(--accent);
+	color: white;
+	cursor: pointer;
+}
+.group-photo-btn svg {
+	width: 1.2rem;
+	height: 1.2rem;
+}
+.group-edit {
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+	width: 20rem;
+	max-width: calc(100vw - 2rem);
+}
+.group-edit label {
+	font-size: 0.8rem;
+	color: var(--chat-time);
+}
+.group-edit input,
+.group-edit textarea {
+	background: var(--glass-bg-input-color);
+	border: 1px solid var(--glass-input-border-color);
+	border-radius: 0.6rem;
+	padding: 0.55rem 0.8rem;
+	color: var(--text-main-color);
+	font: inherit;
+	font-size: 16px;
+	resize: vertical;
+	outline: none;
+}
+.group-edit-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 0.5rem;
+	margin-top: 0.3rem;
+}
+.group-edit-actions button,
+.group-rights-actions button {
+	padding: 0.5rem 1rem;
+	border: none;
+	border-radius: 0.7rem;
+	background: var(--glass-bg-input-color);
+	color: var(--text-main-color);
+	font: inherit;
+	cursor: pointer;
+}
+.group-edit-actions button[type="submit"],
+.group-rights-actions .group-make-admin {
+	background: var(--accent);
+	color: white;
+}
+.group-edit-actions button:disabled,
+.group-rights-actions button:disabled,
+.group-remove:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.group-settings {
+	width: 20rem;
+	max-width: calc(100vw - 2rem);
+	border-radius: 1rem;
+	background-color: var(--header-color);
+	overflow: hidden;
+}
+.group-toggle {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	width: 100%;
+	padding: 0.75rem 1rem;
+	border: none;
+	background: transparent;
+	color: white;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.group-toggle:not(:last-child) {
+	border-bottom: 0.2rem solid var(--background-color);
+}
+.group-toggle-knob {
+	flex: none;
+	position: relative;
+	width: 2.4rem;
+	height: 1.4rem;
+	border-radius: 1rem;
+	background: rgba(127, 127, 127, 0.45);
+	transition: background 0.2s;
+}
+.group-toggle-knob::after {
+	content: "";
+	position: absolute;
+	top: 0.15rem;
+	left: 0.15rem;
+	width: 1.1rem;
+	height: 1.1rem;
+	border-radius: 50%;
+	background: white;
+	transition: transform 0.2s;
+}
+.group-toggle.on .group-toggle-knob {
+	background: var(--accent);
+}
+.group-toggle.on .group-toggle-knob::after {
+	transform: translateX(1rem);
+}
+
+.group-members {
+	width: 20rem;
+	max-width: calc(100vw - 2rem);
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+}
+.group-members-title {
+	margin: 0.4rem 0 0 0.6rem;
+	font-size: 0.75rem;
+	color: var(--sub-text-secondary-color);
+	text-transform: uppercase;
+	letter-spacing: 0.1rem;
+}
+.group-members ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	border-radius: 1rem;
+	background-color: var(--header-color);
+	overflow: hidden;
+}
+.group-member:not(:last-child) {
+	border-bottom: 0.2rem solid var(--background-color);
+}
+.group-member-row {
+	display: flex;
+	align-items: center;
+}
+.group-member-main {
+	display: flex;
+	align-items: center;
+	gap: 0.7rem;
+	flex: 1;
+	min-width: 0;
+	padding: 0.55rem 0.8rem;
+	border: none;
+	background: transparent;
+	color: white;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.group-member-avatar {
+	flex: none;
+	width: 2.4rem;
+	height: 2.4rem;
+}
+.group-role {
+	flex: none;
+	font-size: 0.72rem;
+	padding: 0.15rem 0.5rem;
+	border-radius: 1rem;
+	background: rgba(127, 127, 127, 0.25);
+	color: var(--white-fade, #ddd);
+}
+.group-role.owner {
+	background: var(--accent);
+	color: white;
+}
+.group-member-more {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 2.4rem;
+	height: 2.4rem;
+	margin-right: 0.4rem;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--chat-time);
+	cursor: pointer;
+}
+.group-member-more:hover {
+	background: rgba(127, 127, 127, 0.15);
+}
+.group-member-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	padding: 0 0.8rem 0.8rem;
+}
+.group-rights {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	margin: 0;
+	padding: 0.6rem 0.8rem;
+	border: 1px solid var(--glass-border, rgba(127, 127, 127, 0.3));
+	border-radius: 0.8rem;
+	color: white;
+	font-size: 0.88rem;
+}
+.group-rights legend {
+	padding: 0 0.3rem;
+	font-size: 0.78rem;
+	color: var(--chat-time);
+}
+.group-rights label {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	cursor: pointer;
+}
+.group-rights input {
+	accent-color: var(--accent);
+	width: 1rem;
+	height: 1rem;
+}
+.group-rights-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-top: 0.3rem;
+}
+.group-remove {
+	padding: 0.55rem 1rem;
+	border: none;
+	border-radius: 0.7rem;
+	background: rgba(224, 71, 62, 0.15);
+	color: var(--danger-color);
+	font: inherit;
+	cursor: pointer;
+}
+
+/* who saw one's own message in a group */
+.seen-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+	max-height: min(50vh, 24rem);
+	overflow-y: auto;
+}
+.seen-item {
+	display: flex;
+	align-items: center;
+	gap: 0.7rem;
+	padding: 0.35rem 0.5rem;
+	color: var(--text-main-color);
+}
+
+/* a channel post: who signed it, how many saw it */
+.chat-signature {
+	margin-top: 0.15rem;
+	font-size: 0.75rem;
+	font-style: italic;
+	opacity: 0.8;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.chat-views {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.15rem;
+	font-size: 0.7rem;
+}
+.incoming .chat-views {
+	color: var(--chat-time);
+}
+.chat-views svg {
+	width: 0.85rem;
+	height: 0.85rem;
+}

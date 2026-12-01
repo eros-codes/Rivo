@@ -1,28 +1,31 @@
-import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
+import { Router, type Request, type Response } from "express";
 import bcrypt from "bcrypt";
 import crypto from "node:crypto";
-import multer from "multer";
 import path from "node:path";
-import fs from "node:fs";
-import sharp from "sharp";
 import prisma, { type Prisma } from "../prisma.ts";
 import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
-import { ChangePassword, DeleteAccount, SearchUsers, UpdateProfile } from "../../shared/schemas/account.ts";
+import { ChangePassword, DeleteAccount, SearchUsers, UpdateProfile, UserIdParam, UsernameParam } from "../../shared/schemas/account.ts";
+import { CONTACT_USER_SELECT, contactRowFor, emitContactUpsert } from "../services/contacts.ts";
+import { directChat, mayMessage, pairKeyOf, savedKeyOf } from "../services/conversations.ts";
+import { findUserByUsername } from "../utils/userLookup.ts";
+import { isoOrNull } from "../utils/wire.ts";
+import { emitToUser } from "../realtime/registry.ts";
 import { parse } from "../http/validate.ts";
 import { applyPrivacy, relationsFor } from "../utils/privacy.ts";
 import { isUsernameTaken } from "../utils/userLookup.ts";
 import { clearSessionCookies, revokeAllSessions, revokeOtherSessions } from "../auth/sessions.ts";
-import { invalidateAll } from "../services/caches.ts";
+import { invalidateAll, invalidateConversation } from "../services/caches.ts";
 import { broadcastPresence, broadcastUserUpdate } from "../services/presence.ts";
 import { isOnline } from "../realtime/registry.ts";
 import { DELETED as DELETED_MESSAGE } from "../services/messages.ts";
 import { dropFilesOfDeleted, removeAttachments } from "../services/media.ts";
-import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { log } from "../utils/logger.ts";
 import { meOf } from "../utils/wire.ts";
 import { codeOf } from "../utils/errors.ts";
 import { reply } from "../http/reply.ts";
+import { takeOut } from "../services/groups.ts";
+import { pictureBudget, receivePicture, removePictures, savePicture } from "../utils/pictures.ts";
 
 const router = Router();
 
@@ -44,36 +47,13 @@ const ME_SELECT = {
 	privacyOnline: true,
 	privacyEmail: true,
 	privacyProfile: true,
+	privacyMessages: true,
+	privacyGroups: true,
 	createdAt: true,
 };
 
 /** Removes a user's avatar files, except `keep`. */
-async function removeAvatarFiles(userId: number, keep: string | null = null): Promise<void> {
-	let files;
-	try {
-		files = await fs.promises.readdir(AVATAR_DIR);
-	} catch {
-		return;
-	}
-	for (const f of files) {
-		if (f.startsWith(`av-${userId}-`) && f !== keep) await fs.promises.unlink(path.join(AVATAR_DIR, f)).catch(() => {});
-	}
-}
-
-const NOT_AN_IMAGE = "NOT_AN_IMAGE";
-
-// The upload is kept in memory (at most 5 MB, and it costs from the action
-// budget), never as a file: an unprocessed picture (with its location data)
-// never sits in the public folder, and there is no temporary file to clean up
-// (on Windows one can stay locked by the image decoder for a while).
-const upload = multer({
-	storage: multer.memoryStorage(),
-	// one file and no other field. (Not `parts`: busboy reports that limit as
-	// soon as the count is reached, so `parts: 1` refused every upload; files
-	// and fields bound the parts anyway.)
-	limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 },
-	fileFilter: (_req, file, cb) => (String(file.mimetype).startsWith("image/") ? cb(null, true) : cb(new Error(NOT_AN_IMAGE))),
-});
+const removeAvatarFiles = (userId: number, keep: string | null = null): Promise<void> => removePictures(AVATAR_DIR, `av-${userId}-`, keep);
 
 // ─── Current user ─────────────────────────────────────────────────────────
 router.get("/me", requireAuth, async (req, res) => {
@@ -132,9 +112,11 @@ router.get("/search", requireAuth, async (req, res) => {
 	if (!query) return;
 	const { q } = query;
 	try {
+		// by the start of their username only (a display name is not searchable: people are not found by name)
 		const users = await prisma.user.findMany({
-			where: { username: { contains: q, mode: "insensitive" }, isDeleted: false, NOT: { id: req.userId } },
+			where: { username: { startsWith: q, mode: "insensitive" }, isDeleted: false, NOT: { id: req.userId } },
 			select: { id: true, name: true, username: true, profilePics: true, bio: true, privacyProfile: true },
+			orderBy: { username: "asc" },
 			take: 10,
 		});
 		const rel = await relationsFor(req.userId, users.map((u) => u.id));
@@ -144,6 +126,111 @@ router.get("/search", requireAuth, async (req, res) => {
 		return void res.status(500).json({ error: "Server error" });
 	}
 });
+
+// ─── Someone's profile, by their username (/@username) ────────────────────
+/** This user's row of a chat (a direct chat's pair key, or their Saved Messages'), when it is in their list. */
+async function listRowOf(userId: number, pairKey: string) {
+	const m = await prisma.conversationMember.findFirst({ where: { userId, isHidden: false, leftAt: null, conversation: { pairKey } }, select: { id: true } });
+	return m ? contactRowFor(userId, m.id) : null;
+}
+
+router.get("/by-username/:username", requireAuth, async (req, res) => {
+	const params = parse(res, UsernameParam, req.params);
+	if (!params) return;
+	try {
+		const found = await findUserByUsername(params.username);
+		const user = found && !found.isDeleted ? await prisma.user.findUnique({ where: { id: found.id }, select: CONTACT_USER_SELECT }) : null;
+		if (!user) return void res.status(404).json({ error: "User not found" });
+		const self = user.id === req.userId;
+		const [rel, saved, block, may, chat] = await Promise.all([
+			relationsFor(req.userId, [user.id]),
+			self ? null : prisma.contact.findUnique({ where: { ownerId_contactId: { ownerId: req.userId, contactId: user.id } }, select: { nickname: true } }),
+			self ? null : prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: req.userId, blockedId: user.id } }, select: { blockerId: true } }),
+			self ? { ok: true as const } : mayMessage(req.userId, user.id),
+			listRowOf(req.userId, self ? savedKeyOf(user.id) : pairKeyOf(req.userId, user.id)),
+		]);
+		const seen = applyPrivacy(user, self ? { hasViewer: true, blockedViewer: false } : rel.get(user.id));
+		return void reply(res, "GET /api/users/by-username/:username", {
+			person: { ...seen, lastSeen: isoOrNull(seen.lastSeen) },
+			isContact: !!saved,
+			nickname: saved?.nickname ?? null,
+			isBlocked: !!block,
+			canMessage: may.ok,
+			chat,
+		});
+	} catch (e) {
+		log.error("profile by username failed", e);
+		return void res.status(500).json({ error: "Server error" });
+	}
+});
+
+// ─── A chat with someone (no contact needed) ──────────────────────────────
+// Puts the direct chat with them in this user's list (made the first time).
+// A new chat needs their consent to messages from this user (blocks, their
+// "contacts only" setting); an existing one is always opened (its history).
+const REFUSED = {
+	blocked: "Unblock this person to send messages",
+	"blocked-by-them": "Message could not be delivered",
+	"contacts-only": "This person only accepts messages from their contacts",
+	gone: "User not found",
+} as const;
+
+router.post("/:id/chat", requireAuth, async (req, res) => {
+	const params = parse(res, UserIdParam, req.params);
+	if (!params) return;
+	const target = params.id;
+	if (target === req.userId) return void res.status(400).json({ error: "That is you: your Saved Messages are for that" });
+	try {
+		const exists = await prisma.conversation.findUnique({ where: { pairKey: pairKeyOf(req.userId, target) }, select: { id: true } });
+		if (!exists) {
+			const may = await mayMessage(req.userId, target);
+			if (!may.ok) return void res.status(may.reason === "gone" ? 404 : 403).json({ error: REFUSED[may.reason] });
+		}
+		const chat = await directChat(req.userId, target);
+		const mine = await prisma.conversationMember.findUnique({ where: { conversationId_userId: { conversationId: chat.id, userId: req.userId } }, select: { id: true, isHidden: true, leftAt: true } });
+		if (!mine || mine.leftAt) return void res.status(404).json({ error: "User not found" });
+		if (mine.isHidden) await prisma.conversationMember.update({ where: { id: mine.id }, data: { isHidden: false } });
+		invalidateConversation(chat.id);
+		const row = await contactRowFor(req.userId, mine.id);
+		if (!row) return void res.status(404).json({ error: "User not found" });
+		emitToUser(req.userId, "contact:upsert", row, { exceptSocketId: socketOf(req) });
+		return void reply(res, "POST /api/users/:id/chat", row, exists ? 200 : 201);
+	} catch (e) {
+		log.error("POST /users/:id/chat failed", e);
+		return void res.status(500).json({ error: "Server error" });
+	}
+});
+
+// ─── Blocking anyone (a contact or not) ───────────────────────────────────
+async function setBlock(req: Request, res: Response, blocked: boolean): Promise<void> {
+	const params = parse(res, UserIdParam, req.params);
+	if (!params) return;
+	const target = params.id;
+	if (target === req.userId) return void res.status(400).json({ error: "You cannot block yourself" });
+	try {
+		if (!(await prisma.user.findUnique({ where: { id: target }, select: { id: true } }))) return void res.status(404).json({ error: "User not found" });
+		if (blocked) await prisma.block.createMany({ data: [{ blockerId: req.userId, blockedId: target }], skipDuplicates: true });
+		else await prisma.block.deleteMany({ where: { blockerId: req.userId, blockedId: target } });
+		// who may write to whom, and what each of them sees of the other
+		const chat = await prisma.conversation.findUnique({ where: { pairKey: pairKeyOf(req.userId, target) }, select: { id: true, members: { where: { isHidden: false }, select: { id: true, userId: true } } } });
+		if (chat) {
+			invalidateConversation(chat.id);
+			for (const m of chat.members) await emitContactUpsert(m.userId, m.id);
+		}
+		return void reply(res, blocked ? "PUT /api/users/:id/block" : "DELETE /api/users/:id/block", { success: true });
+	} catch (e) {
+		log.error("block failed", e);
+		return void res.status(500).json({ error: "Server error" });
+	}
+}
+router.put("/:id/block", requireAuth, (req, res) => setBlock(req, res, true));
+router.delete("/:id/block", requireAuth, (req, res) => setBlock(req, res, false));
+
+/** The device that made a change (its own connection is not told about it again). */
+function socketOf(req: Request): string | null {
+	const v = req.get("x-socket-id");
+	return typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : null;
+}
 
 // ─── Delete account ───────────────────────────────────────────────────────
 router.delete("/me", requireAuth, async (req, res) => {
@@ -155,6 +242,10 @@ router.delete("/me", requireAuth, async (req, res) => {
 		if (!user) return void res.status(404).json({ error: "User not found" });
 		// 403, not 401: a 401 means "signed out" to the client
 		if (!(await bcrypt.compare(password, user.passwordHash))) return void res.status(403).json({ error: "Wrong password" });
+
+		// they leave their groups and channels first (an owner's goes to someone else in it)
+		const groups = await prisma.conversationMember.findMany({ where: { userId: req.userId, leftAt: null, conversation: { type: { in: ["group", "channel"] } } }, select: { conversationId: true } });
+		for (const g of groups) await takeOut(g.conversationId, req.userId, null);
 
 		// The account is anonymised, not removed, so the other people keep
 		// their conversations (shown as "Deleted account").
@@ -170,6 +261,9 @@ router.delete("/me", requireAuth, async (req, res) => {
 		await prisma.$transaction([
 			prisma.contact.deleteMany({ where: { ownerId: req.userId } }),
 			prisma.contact.updateMany({ where: { contactId: req.userId }, data: { nickname: "Deleted account" } }),
+			// their chats leave their own list, and their blocks go (the others keep theirs)
+			prisma.conversationMember.updateMany({ where: { userId: req.userId }, data: { isHidden: true, isPinned: false, pinOrder: null, isMuted: false, isArchived: false } }),
+			prisma.block.deleteMany({ where: { blockerId: req.userId } }),
 			prisma.message.updateMany({ where: { conversationId: { in: alone.map((c) => c.id) }, isDeleted: false }, data: { ...DELETED_MESSAGE, updatedAt: new Date() } }),
 			prisma.passwordResetToken.deleteMany({ where: { userId: req.userId } }),
 			prisma.pushSubscription.deleteMany({ where: { userId: req.userId } }),
@@ -227,86 +321,22 @@ router.patch("/me/password", requireAuth, async (req, res) => {
 });
 
 // ─── Avatar ───────────────────────────────────────────────────────────────
-function receiveAvatar(req: Request, res: Response, next: NextFunction): void {
-	upload.single("avatar")(req, res, (err: unknown) => {
-		if (!err) return next();
-		const code = (err as { code?: unknown }).code;
-		const message = (err as { message?: unknown }).message;
-		if (code === "LIMIT_FILE_SIZE") return void res.status(413).json({ error: "Image is too large (max 5 MB)" });
-		if (message === NOT_AN_IMAGE) return void res.status(400).json({ error: "Only images are allowed" });
-		// more files, other fields, another field name
-		if (typeof code === "string" && code.startsWith("LIMIT_")) return void res.status(400).json({ error: 'Send one picture, as the field "avatar"' });
-		// not readable as a form (cut off, no boundary)
-		return void res.status(400).json({ error: "Malformed upload" });
-	});
-}
-
-const MAGIC: ((b: Buffer) => boolean)[] = [
-	(b) => b[0] === 0xff && b[1] === 0xd8,
-	(b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
-	(b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46,
-	(b) => b.subarray(0, 4).toString("ascii") === "RIFF" && b.subarray(8, 12).toString("ascii") === "WEBP",
-];
-
-// a small file can still decode to a huge picture: anything over this many
-// pixels (4096×4096) is refused before it is decoded (the app itself uploads 400×400)
-const MAX_INPUT_PIXELS = 4096 * 4096;
-
-// Decoding a picture takes memory (up to ~70 MB for the largest allowed): on
-// a small server, many at once could take it all. One is worked on at a time;
-// a few more wait their turn, and beyond that the server says it is busy.
-const MAX_WAITING_AVATARS = 4;
-let avatarQueue: Promise<unknown> = Promise.resolve();
-let avatarsWaiting = 0;
-function oneAvatarAtATime<T>(job: () => Promise<T>): Promise<T> | null {
-	if (avatarsWaiting >= MAX_WAITING_AVATARS) return null;
-	avatarsWaiting++;
-	const run = avatarQueue.then(job, job).finally(() => avatarsWaiting--);
-	avatarQueue = run.catch(() => undefined);
-	return run;
-}
-
-// decoding and re-encoding is real work: it comes out of the action budget
-const avatarBudget: RequestHandler = (req, res, next) => (spendBudget(req.userId, 5) ? next() : void res.status(429).json(RATE_LIMITED));
-
-router.post("/me/avatar", requireAuth, avatarBudget, receiveAvatar, async (req, res) => {
+router.post("/me/avatar", requireAuth, pictureBudget, receivePicture("avatar"), async (req, res) => {
 	const input = req.file?.buffer;
 	if (!input) return void res.status(400).json({ error: "No file uploaded" });
-	const turn = oneAvatarAtATime(() => storeAvatar(req.userId, input, res));
-	if (!turn) return void res.status(503).json({ error: "Busy: try again in a moment" });
-	await turn;
-});
-
-async function storeAvatar(userId: number, input: Buffer, res: Response): Promise<void> {
+	const saved = await savePicture(input, AVATAR_DIR, `av-${req.userId}-`);
+	if (!saved.ok) return void res.status(saved.status).json({ error: saved.error });
 	try {
-		// trust the bytes and the decoder, never the declared type
-		if (!MAGIC.some((ok) => ok(input))) return void res.status(400).json({ error: "Invalid image file" });
-		// (the header only: cheap, and says how big it would be decoded)
-		const meta = await sharp(input, { limitInputPixels: false }).metadata();
-		if (!meta.width || !meta.height || meta.width * meta.height > MAX_INPUT_PIXELS) return void res.status(400).json({ error: "Image is too large" });
-		if (!["jpeg", "png", "gif", "webp"].includes(String(meta.format || "").toLowerCase())) return void res.status(400).json({ error: "Invalid image file" });
-	} catch {
-		return void res.status(400).json({ error: "Invalid image file" });
-	}
-
-	// re-encoded as JPEG: strips metadata (location!) and bounds the size.
-	// Written under its final name at once (no rename): nobody knows the name
-	// before this answer, so a half-written file is never asked for.
-	const outName = `av-${userId}-${crypto.randomBytes(12).toString("hex")}.jpg`;
-	const outPath = path.join(AVATAR_DIR, outName);
-	try {
-		await fs.promises.mkdir(AVATAR_DIR, { recursive: true });
-		await sharp(input, { limitInputPixels: MAX_INPUT_PIXELS }).autoOrient().resize({ width: 1024, height: 1024, fit: "inside" }).jpeg({ quality: 80 }).toFile(outPath);
-		const url = `${AVATAR_URL_PREFIX}${outName}`;
-		await prisma.user.update({ where: { id: userId }, data: { profilePics: [url] } });
-		await removeAvatarFiles(userId, outName);
-		await broadcastUserUpdate(userId);
+		const url = `${AVATAR_URL_PREFIX}${saved.name}`;
+		await prisma.user.update({ where: { id: req.userId }, data: { profilePics: [url] } });
+		await removeAvatarFiles(req.userId, saved.name);
+		await broadcastUserUpdate(req.userId);
 		return void reply(res, "POST /api/users/me/avatar", { url });
 	} catch (e) {
-		log.error("avatar processing failed", e);
-		await fs.promises.unlink(outPath).catch(() => {});
+		log.error("avatar save failed", e);
+		await removePictures(AVATAR_DIR, saved.name);
 		return void res.status(500).json({ error: "Failed to process image" });
 	}
-}
+});
 
 export default router;

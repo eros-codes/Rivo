@@ -6,7 +6,7 @@ import { Avatar } from "../../../shared/ui/Avatar";
 import { Icons } from "../../../shared/ui/icons";
 import { deleteChat, toggleMute, togglePinChat } from "../../services/actions";
 import { openChat } from "../../services/navigation";
-import { displayName, isDeletedAccount, isOnline, previewText } from "../../state/contactModel";
+import { displayName, isDeletedAccount, isOnline, previewText, rowPicture } from "../../state/contactModel";
 
 export interface ContactCardProps {
 	row: ContactRow;
@@ -95,7 +95,7 @@ export const ContactCard = memo(function ContactCard({ row, meId, fading = false
 					</button>
 				)}
 			</div>
-			<Avatar name={name} picture={row.contact?.profilePics[0]} className="contact-profile" online={isOnline(row)} deleted={isDeletedAccount(row)} />
+			<Avatar name={name} picture={rowPicture(row)} className="contact-profile" online={isOnline(row)} deleted={isDeletedAccount(row)} />
 			<span className="contact-name" dir="auto">
 				<span className="contact-name-text">{name}</span>
 				{row.isMuted && (

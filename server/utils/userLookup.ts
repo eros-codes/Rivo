@@ -61,7 +61,21 @@ export async function isUsernameTaken(username: unknown, exceptUserId: number | 
 		},
 		select: { id: true },
 	});
-	return !!found;
+	if (found) return true;
+	// (a public channel's @name too: rivo…/@name must lead to one place)
+	return !!(await prisma.conversation.findFirst({ where: { username: { equals: u, mode: "insensitive" } }, select: { id: true } }));
+}
+
+/**
+ * Whether a public channel may take this @name: no person has it, and no
+ * other channel (`exceptConvId`: its own).
+ */
+export async function isPublicNameTaken(name: string, exceptConvId: number | null = null): Promise<boolean> {
+	const u = normalizeUsername(name);
+	const person = await prisma.user.findFirst({ where: { username: { equals: u, mode: "insensitive" } }, select: { id: true } });
+	if (person) return true;
+	const chan = await prisma.conversation.findFirst({ where: { username: { equals: u, mode: "insensitive" }, ...(exceptConvId ? { NOT: { id: exceptConvId } } : {}) }, select: { id: true } });
+	return !!chan;
 }
 
 /** Whether the mailbox already has an account (whichever way its address is written). */

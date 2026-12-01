@@ -1043,11 +1043,76 @@ button.onetime-cover:active .onetime-eye {
 	border-radius: 0;
 }
 .music-row {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: 0.6rem;
 	height: 3rem;
 	padding: 0 0.6rem 0 0.75rem;
+}
+/* open: the row's name, bars and play give their place to what comes next
+   (they fade out as it opens and back as it folds; the small cover is the large one then) */
+.music-open .music-row-names,
+.music-row > .equalizer,
+.music-row-play {
+	transition: opacity 0.15s ease;
+}
+/* (folding: they come back once what was next has gone, never the two names over each other) */
+.music-bar.closing .music-open .music-row-names,
+.music-bar.closing .music-row > .equalizer,
+.music-bar.closing .music-row-play {
+	transition: opacity 0.2s ease 0.11s;
+}
+.music-bar.expanded:not(.closing) .music-open .music-row-names,
+.music-bar.expanded:not(.closing) .music-row > .equalizer,
+.music-bar.expanded:not(.closing) .music-row-play {
+	opacity: 0;
+	pointer-events: none;
+}
+.music-next {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 0.75rem;
+	/* (up to the close button) */
+	right: 3rem;
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	min-width: 0;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	padding: 0;
+	text-align: start;
+	cursor: pointer;
+}
+.music-next-none {
+	cursor: default;
+	font-size: 0.75rem;
+	opacity: 0.5;
+}
+.music-next-cover {
+	flex: none;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 0.3rem;
+	object-fit: cover;
+}
+.music-next-label {
+	font-size: 0.68rem;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	opacity: 0.6;
+}
+.music-next-song {
+	font-size: 0.8rem;
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .music-open {
 	flex: 1;
@@ -1136,29 +1201,52 @@ button.onetime-cover:active .onetime-eye {
 	display: none;
 }
 
-/* pulled down */
+/* pulled down: the player lies over the chat (nothing under it moves); the bar keeps the
+   row's place, and the row is moved down under the player by its height (--panel-h, MusicBar.tsx).
+   Opening and folding only move and clip (transform, clip-path): nothing is laid out again on the way. */
+.music-bar.expanded {
+	overflow: visible;
+}
 .music-expanded {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 1;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
 	gap: 0.6rem;
-	padding: 1.6rem 1.25rem 0.4rem;
-	/* (its height is animated when it opens and folds: MusicBar.tsx) */
-	overflow: hidden;
+	padding: 0.55rem 1.25rem 0.5rem;
 	box-sizing: border-box;
+}
+.music-bar.expanded .music-row {
+	z-index: 2;
+	transform: translateY(var(--panel-h, 0px));
+	will-change: transform;
 }
 /* the small cover is the large one while the player is open (it moved there;
    the two swap in the same frame, exactly on top of each other) */
 .music-bar.expanded .music-cover-small {
 	opacity: 0;
 }
-/* while the cover travels between the row and the panel, nothing clips it */
-.music-bar.moving,
-.music-bar.moving .music-expanded {
-	overflow: visible;
+/* a handle at the top: a tap folds it (so do the cover, the backdrop and Escape) */
+.music-grabber {
+	flex: none;
+	width: 2.25rem;
+	height: 0.3rem;
+	margin: 0 0 0.6rem;
+	padding: 0;
+	border: none;
+	border-radius: 1rem;
+	background: rgba(255, 255, 255, 0.28);
+	cursor: pointer;
+	/* (a bigger target than it looks) */
+	outline-offset: 0.4rem;
+	box-shadow: 0 0 0 0.6rem transparent;
 }
-.music-bar.moving .music-cover-wrap {
-	z-index: 2;
+.music-grabber:hover {
+	background: rgba(255, 255, 255, 0.45);
 }
 .music-cover-wrap {
 	position: relative;
@@ -1166,6 +1254,7 @@ button.onetime-cover:active .onetime-eye {
 	width: min(12rem, 52vw);
 	aspect-ratio: 1;
 	margin-bottom: 0.5rem;
+	cursor: pointer;
 }
 .music-cover-wrap {
 	border-radius: 0.5rem;
@@ -1178,11 +1267,16 @@ button.onetime-cover:active .onetime-eye {
 }
 .music-smoke {
 	position: absolute;
-	inset: 0;
+	top: 0;
+	left: 0;
+	right: 0;
+	/* the player and the row under it */
+	height: calc(100% + var(--panel-h, 0px));
 	z-index: -1;
 	overflow: hidden;
-	border-radius: inherit;
+	border-radius: 0 0 1rem 1rem;
 	background: #050505;
+	box-shadow: 0 18px 40px rgba(0, 0, 0, 0.3);
 	pointer-events: none;
 }
 .music-smoke img {
@@ -1191,8 +1285,9 @@ button.onetime-cover:active .onetime-eye {
 	width: 100%;
 	height: 100%;
 	object-fit: cover;
-	transform: scale(1.6);
-	filter: blur(40px) saturate(1.4) brightness(0.32);
+	/* (blurred enough that the cover is only its colors, not so far that they melt into two or three) */
+	transform: scale(1.3);
+	filter: blur(28px) saturate(1.15) brightness(0.4);
 }
 .music-smoke-lit {
 	position: absolute;
@@ -1205,7 +1300,7 @@ button.onetime-cover:active .onetime-eye {
 	background: none;
 }
 .music-smoke-lit img {
-	filter: blur(40px) saturate(1.3) brightness(0.75);
+	filter: blur(28px) saturate(1.15) brightness(0.78);
 }
 .music-bar.expanded .music-row,
 .music-bar.expanded .music-expanded {
@@ -1273,7 +1368,34 @@ button.onetime-cover:active .onetime-eye {
 .music-controls {
 	display: flex;
 	align-items: center;
-	gap: 1.25rem;
+	gap: 1rem;
+}
+/* the order (left) and shuffle (right): quieter than the three in the middle; on, in the accent */
+.music-controls .music-btn.music-mode {
+	width: 2.1rem;
+	height: 2.1rem;
+	padding: 0.5rem;
+	opacity: 0.6;
+	transition:
+		opacity 0.2s ease,
+		color 0.2s ease;
+}
+.music-controls .music-btn.music-mode:hover {
+	opacity: 0.9;
+}
+.music-controls .music-btn.music-mode:disabled {
+	opacity: 0.25;
+	cursor: default;
+}
+.music-order svg {
+	transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.music-order.up svg {
+	transform: scaleY(-1);
+}
+.music-controls .music-btn.music-shuffle.on {
+	opacity: 1;
+	color: var(--accent);
 }
 .music-controls .music-btn {
 	width: 2.4rem;
@@ -1445,6 +1567,10 @@ button.onetime-cover:active .onetime-eye {
 .chat-section:has(> .music-backdrop) > .music-bar,
 .chat-section:has(> .music-backdrop) > .pinned-message-container {
 	z-index: 401;
+}
+/* (the open player lies over the pinned bar under it) */
+.chat-section:has(> .music-backdrop) > .music-bar {
+	z-index: 402;
 }
 .people-part > .music-backdrop {
 	position: fixed;

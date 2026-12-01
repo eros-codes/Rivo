@@ -325,6 +325,18 @@ export const Icons = {
 	),
 	Previous: make("0 0 24 24", 24, <path fill="currentColor" d="M6 5a1 1 0 0 1 1 1v4.6l9.5-5.9A1 1 0 0 1 18 5.55v12.9a1 1 0 0 1-1.5.85L7 13.4V18a1 1 0 1 1-2 0V6a1 1 0 0 1 1-1" />),
 	Next: make("0 0 24 24", 24, <path fill="currentColor" d="M18 5a1 1 0 0 0-1 1v4.6L7.5 4.7A1 1 0 0 0 6 5.55v12.9a1 1 0 0 0 1.5.85L17 13.4V18a1 1 0 1 0 2 0V6a1 1 0 0 0-1-1" />),
+	/** the songs in a random order: two crossing paths */
+	Shuffle: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h3.5c4 0 5 10 9 10H21m-3-3l3 3l-3 3M3 17h3.5c1.6 0 2.7-1.6 3.6-3.4M21 7h-5.5c-1.6 0-2.7 1.6-3.6 3.4M18 4l3 3l-3 3" />,
+	),
+	/** the order songs play in: an arrow along a list (drawn pointing down; turned for "up") */
+	Order: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 4v16m0 0l-3.5-3.5M7 20l3.5-3.5M14 6h7m-7 6h5m-5 6h3" />,
+	),
 	Online: make(
 		"0 0 24 24",
 		24,

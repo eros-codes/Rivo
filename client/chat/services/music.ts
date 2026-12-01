@@ -19,6 +19,9 @@ export interface Track {
 	unplayedFromOther: boolean;
 }
 
+/** Which way through a chat's songs: "down" as the chat reads (older to newer), "up" newer to older. */
+export type PlayOrder = "down" | "up";
+
 export interface MusicState {
 	track: Track | null;
 	playing: boolean;
@@ -28,9 +31,32 @@ export interface MusicState {
 	expanded: boolean;
 	/** the cover (a blob: URL), once known */
 	cover: string | null;
+	order: PlayOrder;
+	shuffle: boolean;
+	/** with shuffle: the song picked to come next (its message id) */
+	shuffleNext: number | null;
 }
 
-export const music = createStore<MusicState>({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null });
+// (the order and shuffle stay as this device last left them)
+const PREFS_KEY = "rivo.music";
+function savedPrefs(): { order: PlayOrder; shuffle: boolean } {
+	try {
+		const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as { order?: unknown; shuffle?: unknown };
+		return { order: p.order === "up" ? "up" : "down", shuffle: p.shuffle === true };
+	} catch {
+		return { order: "down", shuffle: false };
+	}
+}
+function savePrefs(): void {
+	const { order, shuffle } = music.get();
+	try {
+		localStorage.setItem(PREFS_KEY, JSON.stringify({ order, shuffle }));
+	} catch {
+		/* private mode: for this visit only */
+	}
+}
+
+export const music = createStore<MusicState>({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, ...savedPrefs(), shuffleNext: null });
 
 const BANDS = 6;
 /** What the equalizer and the cover's light read every frame (not in the store: 60 times a second). */
@@ -86,9 +112,14 @@ function element(): HTMLAudioElement {
 	a.onplay = () => {
 		claimSound(pauseForOther);
 		music.set((s) => ({ ...s, playing: true }));
+		followSong();
 		startFrames();
 	};
-	a.onpause = () => music.set((s) => ({ ...s, playing: false }));
+	a.onpause = () => {
+		shadow?.pause();
+		music.set((s) => ({ ...s, playing: false }));
+	};
+	a.onseeked = () => followSong();
 	a.onended = () => {
 		if (!next()) music.set((s) => ({ ...s, playing: false, position: 0 }));
 	};
@@ -100,17 +131,37 @@ function element(): HTMLAudioElement {
 	return a;
 }
 
-/** The analyser, set up on the first play (a browser allows sound only after a tap). */
 /**
  * iPhones and iPads stop a song routed through Web Audio as soon as the
  * screen locks or the app goes to the background. There the song plays on
- * its own, and the bars and the cover's light move with a gentle beat of their own
- * instead of the song's.
+ * its own (nothing in between), and a second, silent copy of it plays
+ * alongside, kept at the same moment, for the analyser to listen to: the bars
+ * and the light follow the real song. In the background only the copy stops
+ * (nothing is on screen then); back, it catches up with the song.
+ * (`?shadow` in the address does the same anywhere, to try it.)
  */
-const NO_ANALYSER = typeof navigator !== "undefined" && (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+const SHADOW =
+	typeof navigator !== "undefined" &&
+	(/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) || new URLSearchParams(location.search).has("shadow"));
+/** the silent copy the analyser listens to (iPhones and iPads) */
+let shadow: HTMLAudioElement | null = null;
 
+/** The copy goes where the song is: the same moment, playing or not (it drifts a little: put right past a quarter second). */
+function followSong(): void {
+	const a = audio;
+	const s = shadow;
+	if (!a || !s || !s.src) return;
+	if (Math.abs(s.currentTime - a.currentTime) > 0.25) s.currentTime = a.currentTime;
+	if (a.paused) s.pause();
+	else if (s.paused && document.visibilityState === "visible") {
+		void ctx?.resume().catch(() => undefined);
+		void s.play().catch(() => undefined);
+	}
+}
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? followSong() : shadow?.pause()));
+
+/** The analyser, set up on the first play (a browser allows sound only after a tap). */
 function connect(a: HTMLAudioElement): void {
-	if (NO_ANALYSER) return;
 	if (ctx) {
 		void ctx.resume().catch(() => undefined);
 		return;
@@ -119,13 +170,26 @@ function connect(a: HTMLAudioElement): void {
 	if (!AudioCtx) return;
 	try {
 		ctx = new AudioCtx();
-		const source = ctx.createMediaElementSource(a);
+		let heard: HTMLAudioElement = a;
+		if (SHADOW) {
+			shadow = new Audio();
+			shadow.preload = "auto";
+			shadow.src = a.src;
+			heard = shadow;
+		}
+		const source = ctx.createMediaElementSource(heard);
+		// the copy is listened to, never heard (its volume through the graph: a muted element would give the analyser silence)
+		const out: AudioNode = SHADOW ? ctx.createGain() : ctx.destination;
+		if (out instanceof GainNode) {
+			out.gain.value = 0;
+			out.connect(ctx.destination);
+		}
 		// the bars: a little smoothing (their own easing does the rest)
 		analyser = ctx.createAnalyser();
 		analyser.fftSize = 2048;
 		analyser.smoothingTimeConstant = 0.5;
 		source.connect(analyser);
-		analyser.connect(ctx.destination);
+		analyser.connect(out);
 		freq = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4));
 		const hzPerBin = ctx.sampleRate / analyser.fftSize;
 		bandBins = BAND_HZ.map(([lo, hi]) => {
@@ -142,10 +206,13 @@ function connect(a: HTMLAudioElement): void {
 		beatAnalyser.fftSize = 512;
 		source.connect(lowpass);
 		lowpass.connect(beatAnalyser);
+		// (Safari reads an analyser only when the graph pulls it: through the silent end too)
+		if (SHADOW) beatAnalyser.connect(out);
 		kick = new Float32Array(new ArrayBuffer(beatAnalyser.fftSize * 4));
 	} catch {
 		ctx = null;
 		analyser = null;
+		shadow = null;
 	}
 }
 
@@ -214,6 +281,7 @@ function bandLevel(b: number, db: number, dt: number): number {
 /** how strong the last beat was (0–1), fading; the light follows it smoothly */
 let beat = 0;
 let lastFrame = 0;
+let lastFollow = 0;
 
 /** Moves `from` toward `to` as if over `seconds` (the same on a 60 Hz and a 120 Hz screen). */
 const ease = (from: number, to: number, dt: number, seconds: number) => from + (to - from) * (1 - Math.exp(-dt / seconds));
@@ -227,6 +295,11 @@ function frame(): void {
 	const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / 60;
 	lastFrame = now;
 	const playing = !a.paused;
+	// (the silent copy kept with the song, about once a second)
+	if (shadow && playing && now - lastFollow > 1000) {
+		lastFollow = now;
+		followSong();
+	}
 	if (analyser && freq && playing) {
 		detectBeat(now);
 		analyser.getFloatFrequencyData(freq);
@@ -303,7 +376,16 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	const { title, artist } = songNames(a);
 	const track: Track = { messageId: m.id, conversationId: m.conversationId, attachment: a, title, artist, unplayedFromOther: m.senderId !== me && !m.playedAt };
 	letGoCover();
+	// (another chat: a new round of shuffle, a new way back)
+	if (cur && cur.conversationId !== m.conversationId) {
+		heard.clear();
+		history.length = 0;
+	}
+	if (cur && !goingBack) history.push(cur.messageId);
+	goingBack = false;
+	heard.add(m.id);
 	music.set((s) => ({ ...s, track, position: 0, duration: a.meta.durationMs ?? 0, cover: null }));
+	pickShuffleNext();
 	// (the bars and the beat learn the new song from its start)
 	floors.fill(Number.NaN);
 	ceilings.fill(Number.NaN);
@@ -312,6 +394,11 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	// (it streams: the server answers ranges)
 	el.src = videoAddress(a);
 	connect(el);
+	// (the copy starts in the same tap: a phone lets it play only then)
+	if (shadow) {
+		if (shadow.src !== el.src) shadow.src = el.src;
+		void shadow.play().catch(() => undefined);
+	}
 	updateMediaSession(track, null);
 	let played = true;
 	try {
@@ -357,36 +444,96 @@ export function seek(ms: number): void {
 	music.set((s) => ({ ...s, position: ms }));
 }
 
-/** The songs of the chat the playing one is in, oldest first. */
-function songsOfChat(): LiveMessage[] {
+/** The songs of a chat (the playing one's), oldest first. */
+export function songsOf(messages: readonly LiveMessage[] | undefined): LiveMessage[] {
+	return (messages ?? []).filter((m) => m.kind === "audio" && m.attachment && !m.isDeleted);
+}
+const songsOfChat = (): LiveMessage[] => {
 	const t = music.get().track;
-	if (!t) return [];
-	return (chats.get()[t.conversationId]?.messages ?? []).filter((m) => m.kind === "audio" && m.attachment);
+	return t ? songsOf(chats.get()[t.conversationId]?.messages) : [];
+};
+
+/** the songs played in this round of shuffle (none comes twice before all have come) */
+const heard = new Set<number>();
+/** the songs played before this one, the latest last (previous goes back through them) */
+const history: number[] = [];
+/** the next playSong is a step back (it is not added to the way back) */
+let goingBack = false;
+
+/** With shuffle on: picks the song to come next, at random, among those not played in this round. */
+function pickShuffleNext(): void {
+	const s = music.get();
+	if (!s.shuffle || !s.track) {
+		if (s.shuffleNext !== null) music.set((x) => ({ ...x, shuffleNext: null }));
+		return;
+	}
+	const left = songsOfChat().filter((m) => m.id !== s.track!.messageId && !heard.has(m.id));
+	const pick = left.length ? left[Math.floor(Math.random() * left.length)]!.id : null;
+	music.set((x) => ({ ...x, shuffleNext: pick }));
 }
 
-function step(by: 1 | -1): boolean {
-	const t = music.get().track;
-	if (!t) return false;
-	const list = songsOfChat();
-	const at = list.findIndex((m) => m.id === t.messageId);
-	const target = at >= 0 ? list[at + by] : undefined;
+/**
+ * The song that comes next, from these songs of the chat (null at the end):
+ * with shuffle, the one picked (or, while it is not loaded, the first not
+ * played yet); otherwise the next one in the order chosen.
+ */
+export function upNext(songs: readonly LiveMessage[], s: Pick<MusicState, "track" | "order" | "shuffle" | "shuffleNext"> = music.get()): LiveMessage | null {
+	const t = s.track;
+	if (!t) return null;
+	if (s.shuffle) {
+		return songs.find((m) => m.id === s.shuffleNext) ?? songs.find((m) => m.id !== t.messageId && !heard.has(m.id)) ?? null;
+	}
+	const at = songs.findIndex((m) => m.id === t.messageId);
+	if (at < 0) return null;
+	return songs[at + (s.order === "down" ? 1 : -1)] ?? null;
+}
+
+/** The next song (true when there is one). */
+export function next(): boolean {
+	const target = upNext(songsOfChat());
 	if (!target) return false;
 	void playSong(target, null);
 	return true;
 }
 
-/** The next song of that chat (true when there is one). */
-export function next(): boolean {
-	return step(1);
-}
-
-/** Back to the start, or (near the start already) the song before. */
+/** Back to the start, or (near the start already) the song before: the one played before it, else the one before it in the order. */
 export function previous(): boolean {
 	if (audio && audio.currentTime > 3) {
 		seek(0);
 		return true;
 	}
-	return step(-1);
+	const s = music.get();
+	if (!s.track) return false;
+	const songs = songsOfChat();
+	let target: LiveMessage | undefined;
+	while (!target && history.length) {
+		const id = history.pop()!;
+		target = songs.find((m) => m.id === id);
+	}
+	if (!target && !s.shuffle) {
+		const at = songs.findIndex((m) => m.id === s.track!.messageId);
+		target = at >= 0 ? songs[at + (s.order === "down" ? -1 : 1)] : undefined;
+	}
+	if (!target) return false;
+	goingBack = true;
+	void playSong(target, null);
+	return true;
+}
+
+/** Plays the chat's songs top to bottom, or bottom to top. */
+export function setOrder(order: PlayOrder): void {
+	music.set((s) => ({ ...s, order }));
+	savePrefs();
+}
+
+/** Shuffle on (a new round from the song playing) or off. */
+export function setShuffle(shuffle: boolean): void {
+	music.set((s) => ({ ...s, shuffle }));
+	heard.clear();
+	const t = music.get().track;
+	if (t) heard.add(t.messageId);
+	pickShuffleNext();
+	savePrefs();
 }
 
 export function setExpanded(expanded: boolean): void {
@@ -405,12 +552,15 @@ export function stopMusic(): void {
 			/* not everywhere */
 		}
 	}
-	if (audio) {
-		audio.pause();
-		audio.removeAttribute("src");
-		audio.load();
+	for (const el of [audio, shadow]) {
+		if (!el) continue;
+		el.pause();
+		el.removeAttribute("src");
+		el.load();
 	}
-	music.set({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null });
+	heard.clear();
+	history.length = 0;
+	music.set((s) => ({ ...s, track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, shuffleNext: null }));
 }
 
 /** A song message that was deleted: it stops if it is the one playing. */

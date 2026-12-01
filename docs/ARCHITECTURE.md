@@ -660,19 +660,33 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
     that range's own recent quietest and loudest (a floor and a ceiling that follow the song, at
     least 12 dB apart), so a bass that never stops does not keep its bar up and a loud chorus does
     not raise all six: a bar moves when its part moves. The kick's bar also jumps with each beat;
-    a new song is learnt from its start;
+    a new song is learnt from its start. On iPhones and iPads a song routed through Web Audio stops
+    when the screen locks, so there the song plays on its own and a second, silent copy of it (its
+    volume 0 in the graph) plays alongside for the analyser, kept within a quarter second of it; in
+    the background only the copy stops, and back on screen it catches up (`?shadow` in the address
+    does the same on a computer, which is how the tests try it);
   - **a tap pulls it down**: the small cover itself grows into the large one (a shared-element
-    move, ~0.4 s with an ease-out like a phone's) while the panel opens under it, and shrinks back
-    into its place in the bar when it folds; everything else in that column (the chat, or the
+    move on a spring, like a phone's own: ~0.5 s, a breath of give at the end) while the player
+    unrolls under it and the row slides down with its edge, and it all goes back the same way when
+    it folds. The open player lies over the chat (nothing under it moves) and only transforms and
+    clips on the way (no layout per frame); everything else in that column (the chat, or the
     lists) goes a little darker and blurred behind it, the header and the bar staying clear, and a
-    tap there folds it. Behind the open player is the song's own cover, blurred far out and very dark,
-    like smoked glass over it: it fades in as the player opens and back to the header's color as it
+    tap there folds it (so do its handle at the top, the large cover and Escape). As it opens, the
+    song's name, the bars and play in the row fade out and **the song that comes next** takes their
+    place ("Next", its cover, "title by artist"; a tap plays it), and the rest comes in under the
+    cover one after another; folding, they go first and the name comes back after. Behind the open
+    player is the song's own cover, blurred (enough that only its colors are left, not so far that
+    they melt into two or three) and dark, like smoked glass over it: it fades in as the player opens and back to the header's color as it
     folds. That background lights up on each beat (a lighter copy of it shows over it, only its
     opacity changing, so the blur is drawn once), more on a stronger one, and eases back; the cover
     itself stays as it is. A beat is the kick drum (the song through a 150 Hz low-pass, its
     loudness over an ~11 ms window) rising past 1.35 times its own last second's average — taken as it rises, not at its top, so the
-    light comes within a frame or two of the hit — at most one per 280 ms. The time, seeking, previous / next. It folds again in the next chat, or with Escape;
-  - when a song ends, the next song of that chat plays; the phone's lock screen shows it (Media
+    light comes within a frame or two of the hit — at most one per 280 ms. The time, seeking, and
+    the controls: the order (down the chat or up it) on the left, previous / play / next, shuffle on
+    the right (each song of the chat once, at random, before any comes again; the order does not
+    apply then). Previous goes back through the songs played before; both settings stay as this
+    device last left them. It folds again in the next chat;
+  - when a song ends, the one that comes next plays; the phone's lock screen shows it (Media
     Session; let go when it is stopped); its recipient playing it marks it listened, like a voice
     message (once it really plays). Its cover is held in the picture cache while it plays, so
     however many pictures come after it, the bar and the lock screen never show a dropped one.

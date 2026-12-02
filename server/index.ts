@@ -15,6 +15,7 @@ import { initSocket, userSockets, type RivoServer } from "./socket/index.ts";
 import { openDueCapsules } from "./jobs/openCapsules.ts";
 import { cleanupUploads } from "./jobs/cleanupUploads.ts";
 import { pruneReceipts } from "./services/conversations.ts";
+import { pruneListens } from "./services/listening.ts";
 import authRoutes from "./routes/auth.ts";
 import sessionRoutes from "./routes/sessions.ts";
 import userRoutes from "./routes/users.ts";
@@ -24,6 +25,7 @@ import conversationRoutes from "./routes/conversations.ts";
 import messageRoutes from "./routes/messages.ts";
 import pushRoutes from "./routes/push.ts";
 import attachmentRoutes from "./routes/attachments.ts";
+import musicRoutes from "./routes/music.ts";
 import { log, requestLogging } from "./utils/logger.ts";
 import { messageOf } from "./utils/errors.ts";
 import { processStats } from "./utils/processStats.ts";
@@ -185,6 +187,7 @@ app.use("/api/conversations", conversationRoutes);
 app.use("/api/messages", messageRoutes);
 app.use("/api/push", pushRoutes);
 app.use("/api/attachments", attachmentRoutes);
+app.use("/api/music", musicRoutes);
 app.use("/api", (_req, res) => void res.status(404).json({ error: "Not found" }));
 
 // ─── Pages and files ──────────────────────────────────────────────────────
@@ -286,8 +289,11 @@ async function start() {
 	cleanupSessions();
 	timers.push(setInterval(() => cleanupUploads(), config.media.cleanupEveryMs));
 	cleanupUploads();
-	// "seen" times are kept for a week (docs/CONVERSATIONS-V2.md)
-	const prune = () => pruneReceipts().catch((e: unknown) => log.error("receipt pruning failed", messageOf(e) || e));
+	// "seen" times are kept for a week (docs/CONVERSATIONS-V2.md); listens 400 days (docs/MUSIC-BRAIN.md)
+	const prune = () => {
+		pruneReceipts().catch((e: unknown) => log.error("receipt pruning failed", messageOf(e) || e));
+		pruneListens().catch((e: unknown) => log.error("listen pruning failed", messageOf(e) || e));
+	};
 	timers.push(setInterval(prune, 6 * 60 * 60 * 1000));
 	void prune();
 

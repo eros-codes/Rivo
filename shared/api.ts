@@ -12,6 +12,10 @@ import type { AddMembers, AdminRight, CreateGroup, GroupRole, SetMemberRole, Upd
 import type { DeleteMessages, EditMessage, ForwardMessages, SendMessage } from "./schemas/messages.ts";
 import type { CreateAttachment } from "./schemas/media.ts";
 import type { MediaKind } from "./media.ts";
+import type { RecordListens, SaveDna, SaveLove } from "./schemas/music.ts";
+import type { SongDna } from "./dna.ts";
+import type { SongLang } from "./listening.ts";
+import type { ArtistTaste, ListeningProfile, SongTaste } from "./shuffle.ts";
 
 export type { MediaKind };
 
@@ -418,6 +422,30 @@ export interface Done {
 
 type In<S extends z.ZodType> = z.input<S>;
 
+/** A song of a chat, as the server names it (docs/MUSIC-BRAIN.md): the same song in two files has one key. */
+export interface SongOfChat {
+	attachmentId: number;
+	songKey: string;
+	/** "" when the file names no artist */
+	artistKey: string;
+	lang: SongLang;
+}
+/** What the listener's listens taught about a chat's songs (GET /api/music/taste). */
+export interface MusicTaste {
+	songs: SongOfChat[];
+	tastes: SongTaste[];
+	artists: ArtistTaste[];
+	profile: ListeningProfile;
+	/** how many listens it has learnt from, in all */
+	listens: number;
+	/** the songs' DNA, where it is known (by songKey) */
+	dna: { songKey: string; dna: SongDna }[];
+	/** the part of a song they keep going back to (phase 3), by songKey */
+	favorites: { songKey: string; ms: number }[];
+	/** a group's or channel's songs heard through by several of its people: how many (never who) */
+	chatLoves: { attachmentId: number; listeners: number }[];
+}
+
 /**
  * Every endpoint the app (and the tests' client) uses: what goes in, what
  * comes back. A path parameter is written :name; query strings are built by
@@ -494,6 +522,13 @@ export interface Endpoints {
 	"DELETE /api/attachments/:id": { response: Done };
 	// (its answer, GET /api/attachments/:id/poster, is a JPEG)
 	"PUT /api/attachments/:id/poster": { body: Blob | ArrayBuffer | Uint8Array; response: AttachmentView };
+
+	"GET /api/music/taste": { response: MusicTaste };
+	"POST /api/music/listens": { body: In<typeof RecordListens>; response: Done & { accepted: number; tastes: SongTaste[]; artists: ArtistTaste[] } };
+	"GET /api/music/summary": { response: { listens: number; songs: number } };
+	"POST /api/music/dna": { body: In<typeof SaveDna>; response: Done & { stored: boolean } };
+	"POST /api/music/love": { body: In<typeof SaveLove>; response: Done & { loved: boolean; taste: SongTaste } };
+	"DELETE /api/music/history": { response: Done };
 
 	"GET /api/push/publicKey": { response: { publicKey: string } };
 	"POST /api/push/subscribe": { body: In<typeof PushSubscriptionInput>; response: Done };

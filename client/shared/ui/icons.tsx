@@ -332,6 +332,35 @@ export const Icons = {
 		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7h3.5c4 0 5 10 9 10H21m-3-3l3 3l-3 3M3 17h3.5c1.6 0 2.7-1.6 3.6-3.4M21 7h-5.5c-1.6 0-2.7 1.6-3.6 3.4M18 4l3 3l-3 3" />,
 	),
 	/** the order songs play in: an arrow along a list (drawn pointing down; turned for "up") */
+	/** a heart (filled: loved) */
+	Heart: make(
+		"0 0 24 24",
+		24,
+		<path fill="currentColor" d="M12 20.6l-1.3-1.2C5.9 15.1 3 12.4 3 8.9C3 6.1 5.2 4 8 4c1.5 0 3 .7 4 1.9C13 4.7 14.5 4 16 4c2.8 0 5 2.1 5 4.9c0 3.5-2.9 6.2-7.7 10.5z" />,
+	),
+	HeartOutline: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="2" d="M12 19.3l-.6-.5C6.6 14.5 4 12.1 4 8.9C4 6.6 5.8 5 8 5c1.6 0 3.1.9 4 2.3C12.9 5.9 14.4 5 16 5c2.2 0 4 1.6 4 3.9c0 3.2-2.6 5.6-7.4 9.9z" />,
+	),
+	/** the queue: songs one under another, the next one playing */
+	Queue: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h11M4 12h11M4 18h7m6-3.5v-9l4 2.5" />,
+	),
+	/** a handle to drag by */
+	Grip: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2" d="M5 9h14M5 15h14" />,
+	),
+	/** play this one next (in the queue) */
+	PlayNext: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h9M4 11h6M4 16h5m5-4.5v7.5l6-3.75z" />,
+	),
 	Order: make(
 		"0 0 24 24",
 		24,

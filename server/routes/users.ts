@@ -270,6 +270,10 @@ router.delete("/me", requireAuth, async (req, res) => {
 			prisma.message.updateMany({ where: { conversationId: { in: alone.map((c) => c.id) }, isDeleted: false }, data: { ...DELETED_MESSAGE, updatedAt: new Date() } }),
 			prisma.passwordResetToken.deleteMany({ where: { userId: req.userId } }),
 			prisma.pushSubscription.deleteMany({ where: { userId: req.userId } }),
+			// what their listening taught (theirs only)
+			prisma.listenEvent.deleteMany({ where: { userId: req.userId } }),
+			prisma.songTaste.deleteMany({ where: { userId: req.userId } }),
+			prisma.artistTaste.deleteMany({ where: { userId: req.userId } }),
 			prisma.user.update({
 				where: { id: req.userId },
 				data: {

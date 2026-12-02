@@ -173,6 +173,14 @@
 	margin-top: 0.25rem;
 }
 
+/* a line under a group saying what it does */
+.settings-note {
+	margin: -0.2rem 0.4rem 0.2rem;
+	font-size: 0.7rem;
+	line-height: 1.45;
+	color: var(--chat-time);
+}
+
 .settings-group {
 	display: flex;
 	flex-direction: column;

@@ -12,6 +12,7 @@ import { memberName } from "../../state/groupModel";
 import { can } from "../../../../shared/groups.ts";
 import { plainText } from "../../../../shared/format.ts";
 import { ui } from "../../state/stores";
+import { music, queueNext } from "../../services/music";
 
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
 const BAR_GAP = 10;
@@ -182,6 +183,12 @@ export function MessageMenu({
 				openDialog("forward");
 			}),
 		});
+		// a song: next in the queue (the chat's songs playing), else it plays now
+		if (message.kind === "audio" && file && !message.isOneTime && !sealed && !message.isDeleted) {
+			const t = music.get().track;
+			const playing = !!t && t.conversationId === convId;
+			if (t?.messageId !== message.id) items.push({ key: "playnext", label: playing ? "Play Next" : "Play", icon: playing ? <Icons.PlayNext /> : <Icons.Play />, onClick: run(() => queueNext(message, meId)) });
+		}
 		if (message.text) items.push({ key: "copy", label: "Copy", icon: <Icons.Copy />, onClick: run(() => void copyText(plainText(message.text ?? "", { hideSpoilers: false }))) });
 		// a one-time file is only opened (and only by tapping it)
 		if (file && !message.isOneTime) {

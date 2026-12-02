@@ -307,6 +307,11 @@ model Attachment {
   preview        String?
   // a small picture (a video's frame, a song's cover), a file of its own
   thumbKey       String?      @unique
+  /// a song: which song it is and its artist, keyed (docs/MUSIC-BRAIN.md: the same song sent
+  /// twice, forwarded, another rip of it is one song); its language; set the first time it is needed
+  songKey        String?
+  artistKey      String?
+  songLang       String?
   createdAt      DateTime     @default(now())
 
   @@index([messageId])
@@ -343,4 +348,101 @@ model MessageReaction {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, userId])
+}
+/// A secret the server keeps for itself (wrapped by the KEK like a message's key, so
+/// key rotation moves it too): "music" keys song and artist names (docs/MUSIC-BRAIN.md).
+model ServerKey {
+  name        String   @id
+  wrapped_dek String
+  key_id      String
+  createdAt   DateTime @default(now())
+}
+
+/// One time a song played for someone (docs/MUSIC-BRAIN.md): how much of it they heard and
+/// how it ended, when in their day. Only theirs; a private session records none.
+model ListenEvent {
+  id             Int      @id @default(autoincrement())
+  userId         Int
+  songKey        String
+  artistKey      String
+  attachmentId   Int?
+  conversationId Int?
+  startedAt      DateTime
+  listenedMs     Int
+  durationMs     Int
+  endMs          Int
+  /// "complete" | "next" | "pick" | "stop" | "replay"
+  outcome        String
+  /// their own clock
+  hour           Int
+  weekday        Int
+  month          Int
+  /// "phone" | "computer"; "watching" | "glance" | "background"
+  device         String
+  attention      String
+  sessionId      String
+  firstOfDay     Boolean  @default(false)
+  shuffle        Boolean  @default(false)
+  /// where they jumped to in it (ms)
+  seeks          Int[]
+  /// a jump past the intro in its first seconds (ms): an intro they skip
+  introSeekMs    Int?
+  createdAt      DateTime @default(now())
+  @@index([userId, startedAt])
+}
+
+/// What someone's listens taught about one song: memories that fade (values as of updatedAt).
+model SongTaste {
+  userId       Int
+  songKey      String
+  artistKey    String
+  lang         String
+  pos          Float     @default(0)
+  neg          Float     @default(0)
+  short        Float     @default(0)
+  long         Float     @default(0)
+  plays        Int       @default(0)
+  completes    Int       @default(0)
+  skips        Int       @default(0)
+  firstOfDay   Int       @default(0)
+  /// listens of it lately, and how many skipped its intro (to where: introSkipMs)
+  introLooks   Float     @default(0)
+  introSkip    Float     @default(0)
+  introSkipMs  Float     @default(0)
+  /// a heart on it (phase 3): the plainest "I love this"
+  loved        Boolean   @default(false)
+  lovedAt      DateTime?
+  hours        Float[]
+  days         Float[]
+  months       Float[]
+  updatedAt    DateTime
+  firstAt      DateTime
+  lastAt       DateTime
+  @@id([userId, songKey])
+}
+
+/// What someone's listens taught about an artist (all their songs).
+model ArtistTaste {
+  userId    Int
+  artistKey String
+  pos       Float    @default(0)
+  neg       Float    @default(0)
+  short     Float    @default(0)
+  long      Float    @default(0)
+  plays     Int      @default(0)
+  updatedAt DateTime
+  @@id([userId, artistKey])
+}
+
+/// A song's DNA (docs/MUSIC-BRAIN.md, phase 2): tempo, key, loudness, where its music starts
+/// and ends — worked out once on someone's device from the song itself, kept for everyone
+/// who has that song (the first that is plausible; a newer version of the analysis replaces it).
+model SongDna {
+  songKey      String   @id
+  version      Int
+  dna          Json
+  attachmentId Int?
+  userId       Int?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }

@@ -4,7 +4,7 @@
 // One row at a time opens the part under it (a picker, the password form);
 // opening another closes it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { authApi, usersApi } from "../../../shared/api/endpoints";
+import { authApi, musicApi, usersApi } from "../../../shared/api/endpoints";
 import { ApiError, errorText } from "../../../shared/api/http";
 import type { Me, MessagePrivacy, Privacy } from "../../../shared/api/types";
 import { useIsDark, usePresence } from "../../../shared/lib/hooks";
@@ -16,6 +16,7 @@ import { PasswordInput } from "../../../shared/ui/PasswordInput";
 import { showToast } from "../../services/feedback";
 import { closePanel, openDialog } from "../../services/navigation";
 import { disablePush, enablePush, pushState, type PushState } from "../../services/push";
+import { forgetListening, listeningPrefs, setPrivateListening } from "../../services/listening";
 import { patchMe, setMe } from "../../services/session";
 import { contacts, session } from "../../state/stores";
 import { useUi } from "../selectors";
@@ -38,6 +39,71 @@ const RESET_COOLDOWN_MS = 30_000;
 let resetCooldownUntil = 0;
 
 // ─── Building blocks ──────────────────────────────────────────────────────
+
+/**
+ * Music: smart shuffle learns from what plays (docs/MUSIC-BRAIN.md). A
+ * private session records nothing (until the app is closed); forgetting takes
+ * all it learnt away (asked twice).
+ */
+function MusicSettings() {
+	const priv = useStore(listeningPrefs, (s) => s.private);
+	const [listens, setListens] = useState<number | null>(null);
+	const [sure, setSure] = useState(false);
+	const [busy, setBusy] = useState(false);
+	useEffect(() => {
+		let live = true;
+		musicApi
+			.summary()
+			.then((s) => live && setListens(s.listens))
+			.catch(() => undefined);
+		return () => {
+			live = false;
+		};
+	}, []);
+	// (asked once more: back to plain after a few seconds)
+	useEffect(() => {
+		if (!sure) return undefined;
+		const t = window.setTimeout(() => setSure(false), 4000);
+		return () => window.clearTimeout(t);
+	}, [sure]);
+	const forget = async () => {
+		if (!sure) {
+			setSure(true);
+			return;
+		}
+		setBusy(true);
+		try {
+			await forgetListening();
+			setListens(0);
+			showToast("Your listening history is forgotten", { icon: "check" });
+		} catch (e) {
+			showToast(errorText(e, "Couldn't forget it. Please try again."), { icon: "error" });
+		} finally {
+			setBusy(false);
+			setSure(false);
+		}
+	};
+	return (
+		<>
+			<h3 className="settings-section-label" id="settings-music">
+				Music
+			</h3>
+			<div className="settings-group" role="group" aria-labelledby="settings-music">
+				<Row id="settings-music-private" icon={<Icons.Lock />} label="Private Listening" value={priv ? "On" : "Off"} onClick={() => setPrivateListening(!priv)} />
+				<Row
+					id="settings-music-forget"
+					icon={<Icons.Music />}
+					label={sure ? "Tap again to forget it all" : "Forget Listening History"}
+					value={listens === null ? undefined : `${listens} ${listens === 1 ? "listen" : "listens"}`}
+					danger={sure}
+					busy={busy}
+					onClick={() => void forget()}
+				/>
+			</div>
+			<p className="settings-note">Shuffle learns what you love from what you play. Only you can see it. A private session records nothing until you close Rivo.</p>
+		</>
+	);
+}
 
 function Row({
 	id,
@@ -551,6 +617,8 @@ function Settings() {
 					}}
 				/>
 			</div>
+
+			<MusicSettings />
 
 			<h3 className="settings-section-label" id="settings-account">
 				Account

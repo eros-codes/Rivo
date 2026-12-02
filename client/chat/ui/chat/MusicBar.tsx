@@ -5,15 +5,26 @@
 // darkened like smoked glass, which lights up on each beat (more on a stronger
 // one); the time, seeking, the order (down or up the chat), previous / next,
 // shuffle; and where the song's name was in the row, the song that comes next.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+// Phase 3 (docs/MUSIC-BRAIN.md): the open player takes the song's colors (its
+// accent, a light that moves behind it and breathes with the beat), a heart,
+// the part they love marked on the seek bar, how many in a group heard it
+// through, and the queue ahead (moved by dragging, taken out by a swipe).
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { prefersReducedMotion, useEscape } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
 import { Icons } from "../../../shared/ui/icons";
 import type { LiveMessage } from "../../../shared/api/types";
 import { cachedPicture, loadPoster } from "../../services/media";
-import { levels, music, next, onFrame, pause, playSong, previous, resume, seek, setExpanded, setOrder, setShuffle, songNames, songsOf, stopMusic, upNext } from "../../services/music";
-import { chats } from "../../state/stores";
+import { levels, moveInQueue, music, next, onFrame, pause, playIntro, playNext, previous, queueOf, removeFromQueue, resume, seek, setExpanded, setMix, setOrder, setShuffle, songNames, songsOf, stopMusic, type QueueItem } from "../../services/music";
+import { chatLoveOf, favoritePartOf, isLoved, learnt, setLoved } from "../../services/listening";
+import { paletteOf, type Palette } from "../../services/palette";
+import { showToast } from "../../services/feedback";
+import { chats, contacts } from "../../state/stores";
+import { displayName, isGroup } from "../../state/contactModel";
+import { memberName } from "../../state/groupModel";
+import { useMeId } from "../selectors";
+import type { ShuffleReason } from "../../../../shared/shuffle.ts";
 import { clockDuration } from "./VoicePlayer";
 
 /** Six soft bars that move with the song. */
@@ -62,20 +73,37 @@ function BigCover({ cover, box, onFold }: { cover: string | null; box: RefObject
  * Behind the open player: the song's cover, blurred far out and very dark,
  * like smoked glass. On each beat it lights up (more on a stronger one): a
  * second, lighter copy over it, more or less seen (only its opacity changes
- * each frame: the blur is drawn once).
+ * each frame: the blur is drawn once). Over it (phase 3), the cover's own
+ * colors as three soft lights that drift slowly and breathe with the beat.
  */
-function Smoke({ cover, box }: { cover: string | null; box: RefObject<HTMLSpanElement | null> }) {
+function Smoke({ cover, box, glow }: { cover: string | null; box: RefObject<HTMLSpanElement | null>; glow: boolean }) {
 	const lit = useRef<HTMLSpanElement>(null);
-	useEffect(
-		() =>
-			onFrame(() => {
-				if (lit.current) lit.current.style.opacity = (levels.glow * 0.35).toFixed(3);
-			}),
-		[],
-	);
+	const aura = useRef<HTMLSpanElement>(null);
+	useEffect(() => {
+		let breath = 0;
+		const still = prefersReducedMotion();
+		return onFrame(() => {
+			if (lit.current) lit.current.style.opacity = (levels.glow * 0.35).toFixed(3);
+			if (still) {
+				if (aura.current) aura.current.style.opacity = "0.55";
+				return;
+			}
+			// (slower than the flash: a breath, not a blink)
+			breath += (levels.glow - breath) * 0.12;
+			if (aura.current) {
+				aura.current.style.opacity = (0.5 + breath * 0.35).toFixed(3);
+				aura.current.style.transform = `scale(${(1 + breath * 0.07).toFixed(4)})`;
+			}
+		});
+	}, []);
 	return (
 		<span ref={box} className="music-smoke" aria-hidden="true">
 			{cover && <img src={cover} alt="" draggable={false} />}
+			<span ref={aura} className={`music-aura${glow ? " on" : ""}`}>
+				<i />
+				<i />
+				<i />
+			</span>
 			<span ref={lit} className="music-smoke-lit">
 				{cover && <img src={cover} alt="" draggable={false} />}
 			</span>
@@ -83,9 +111,8 @@ function Smoke({ cover, box }: { cover: string | null; box: RefObject<HTMLSpanEl
 	);
 }
 
-/** The song that comes next, where the playing one's name is in the row while the player is open: a tap plays it. */
-function NextUp({ song }: { song: LiveMessage | null }) {
-	const a = song?.attachment ?? null;
+/** A song's cover (its poster, loaded once it is wanted). */
+function useCover(a: LiveMessage["attachment"] | null): string | null {
 	const [cover, setCover] = useState<string | null>(() => (a?.hasPoster ? cachedPicture(-a.id) : null));
 	useEffect(() => {
 		setCover(a?.hasPoster ? cachedPicture(-a.id) : null);
@@ -99,19 +126,297 @@ function NextUp({ song }: { song: LiveMessage | null }) {
 		};
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [a?.id]);
+	return cover;
+}
+
+/** A song's small cover (or a note where it has none). */
+function SmallCover({ cover, className }: { cover: string | null; className: string }) {
+	return cover ? (
+		<img className={className} src={cover} alt="" draggable={false} />
+	) : (
+		<span className={`${className} music-cover-empty`}>
+			<Icons.Music />
+		</span>
+	);
+}
+
+/** In a group or channel: how many of its people heard the song through (never who). */
+function Crowd({ n }: { n: number }) {
+	if (n < 2) return null;
+	return (
+		<span className="music-crowd" title={`${n} people here played it through`} aria-label={`${n} people here played it through`}>
+			<span aria-hidden="true">🔥</span>
+			{n}
+		</span>
+	);
+}
+
+/** A heart on the song: it pops when it is given. */
+function Heart({ song }: { song: LiveMessage | null }) {
+	// (what was learnt about the song: the heart shows it)
+	const loved = useStore(learnt, () => (song ? isLoved(song) : false));
+	const [pop, setPop] = useState(0);
+	if (!song) return null;
+	const toggle = () => {
+		const on = !loved;
+		if (on) setPop((x) => x + 1);
+		void setLoved(song, on).then((kept) => {
+			if (!kept) showToast("Couldn't save that. Try again.");
+		});
+	};
+	return (
+		<button type="button" className={`music-heart${loved ? " on" : ""}`} aria-pressed={loved} aria-label={loved ? "Loved (tap to take the heart off)" : "Love this song"} title={loved ? "Loved" : "Love"} onClick={toggle}>
+			<span key={pop} className={`music-heart-icon${pop && loved ? " pop" : ""}`}>
+				{loved ? <Icons.Heart /> : <Icons.HeartOutline />}
+			</span>
+			{pop > 0 && loved && <span key={`b${pop}`} className="music-heart-burst" aria-hidden="true" />}
+		</button>
+	);
+}
+
+/** The seek bar, with the part they keep going back to marked on it (a tap goes there). */
+function Seek({ position, total, favorite }: { position: number; total: number; favorite: number | null }) {
+	const at = favorite !== null && total > 0 && favorite < total ? (favorite / total) * 100 : null;
+	return (
+		<div className="music-seek-wrap music-fade">
+			<input
+				className="music-seek"
+				type="range"
+				min={0}
+				max={Math.max(1, total)}
+				step={250}
+				value={Math.min(position, total || position)}
+				aria-label="Position"
+				onChange={(e) => seek(Number(e.target.value))}
+				style={{ "--done": `${total ? (position / total) * 100 : 0}%` } as CSSProperties}
+			/>
+			{at !== null && (
+				<button type="button" className="music-fav" style={{ left: `${at}%` }} aria-label="Go to your favorite part" title="Your favorite part" onClick={() => seek(favorite!)}>
+					<span />
+				</button>
+			)}
+		</div>
+	);
+}
+
+/** One song in the queue: a tap plays it; dragged by its handle to move it; swiped (or ×) out. */
+function QueueRow({
+	item,
+	song,
+	why,
+	index,
+	offset,
+	dragging,
+	onGrip,
+}: {
+	item: QueueItem;
+	song: LiveMessage;
+	why: string | null;
+	index: number;
+	offset: number;
+	dragging: boolean;
+	onGrip: (index: number, e: ReactPointerEvent<HTMLElement>) => void;
+}) {
+	const a = song.attachment!;
+	const cover = useCover(a);
+	const { title, artist } = songNames(a);
+	const el = useRef<HTMLLIElement>(null);
+	const swipe = useRef<{ x: number; y: number; dx: number; on: boolean; id: number } | null>(null);
+	/** a swipe just ended: the click that follows it is not a tap */
+	const swiped = useRef(false);
+	const out = (sign: number) => {
+		const row = el.current;
+		if (!row || prefersReducedMotion()) return removeFromQueue(item.id);
+		row.animate([{ transform: row.style.transform || "none", opacity: 1 }, { transform: `translateX(${sign * 110}%)`, opacity: 0 }], { duration: 200, easing: "ease-in", fill: "forwards" }).onfinish = () => removeFromQueue(item.id);
+	};
+	const down = (e: ReactPointerEvent<HTMLLIElement>) => {
+		if ((e.target as HTMLElement).closest("button.music-queue-x, .music-queue-grip")) return;
+		swipe.current = { x: e.clientX, y: e.clientY, dx: 0, on: false, id: e.pointerId };
+	};
+	const move = (e: ReactPointerEvent<HTMLLIElement>) => {
+		const s = swipe.current;
+		const row = el.current;
+		if (!s || !row || s.id !== e.pointerId) return;
+		const dx = e.clientX - s.x;
+		const dy = e.clientY - s.y;
+		if (!s.on) {
+			if (Math.abs(dy) > 10) swipe.current = null;
+			else if (Math.abs(dx) > 10) {
+				s.on = true;
+				row.setPointerCapture(e.pointerId);
+			}
+			return;
+		}
+		s.dx = dx;
+		row.style.transform = `translateX(${dx}px)`;
+		row.style.opacity = String(Math.max(0.3, 1 - Math.abs(dx) / row.offsetWidth));
+	};
+	const up = () => {
+		const s = swipe.current;
+		const row = el.current;
+		swipe.current = null;
+		if (!s?.on || !row) return;
+		swiped.current = true;
+		if (Math.abs(s.dx) > row.offsetWidth * 0.3) return out(Math.sign(s.dx));
+		row.animate([{ transform: row.style.transform, opacity: row.style.opacity }, { transform: "none", opacity: 1 }], { duration: 220, easing: FADE_EASE });
+		row.style.transform = "";
+		row.style.opacity = "";
+	};
+	return (
+		<li
+			ref={el}
+			className={`music-queue-row${dragging ? " dragging" : ""}`}
+			style={offset ? { transform: `translateY(${offset}px)` } : undefined}
+			onPointerDown={down}
+			onPointerMove={move}
+			onPointerUp={up}
+			onPointerCancel={up}
+			onClick={() => {
+				if (swiped.current) swiped.current = false;
+				else playNext(song);
+			}}
+		>
+			<SmallCover cover={cover} className="music-queue-cover" />
+			<span className="music-queue-names">
+				<span className="music-queue-song" dir="auto">
+					{title}
+					<span className="music-queue-by"> · {artist}</span>
+				</span>
+				{why && (
+					<span className="music-queue-why">
+						<span aria-hidden="true">✦</span> {why}
+					</span>
+				)}
+			</span>
+			<Crowd n={chatLoveOf(song)} />
+			<button
+				type="button"
+				className="music-queue-x"
+				aria-label={`Take ${title} out of the queue`}
+				onClick={(e) => {
+					e.stopPropagation();
+					out(1);
+				}}
+			>
+				<Icons.CloseThin />
+			</button>
+			<span className="music-queue-grip" aria-label={`Move ${title} (${index + 1} in the queue)`} role="button" tabIndex={-1} onPointerDown={(e) => onGrip(index, e)} onClick={(e) => e.stopPropagation()}>
+				<Icons.Grip />
+			</span>
+		</li>
+	);
+}
+
+/** The songs ahead, as far as five (more put there by hand), each with why. */
+function Queue({ items, songs, whyOf }: { items: QueueItem[]; songs: LiveMessage[]; whyOf: (x: QueueItem) => string | null }) {
+	const list = useRef<HTMLOListElement>(null);
+	const [drag, setDrag] = useState<{ index: number; dy: number; rowH: number } | null>(null);
+	const onGrip = (index: number, e: ReactPointerEvent<HTMLElement>) => {
+		e.preventDefault();
+		e.stopPropagation();
+		const row = (e.currentTarget as HTMLElement).closest("li");
+		const ul = list.current;
+		if (!row || !ul) return;
+		const rowH = row.getBoundingClientRect().height + 4;
+		const startY = e.clientY;
+		const id = e.pointerId;
+		let dy = 0;
+		setDrag({ index, dy: 0, rowH });
+		const moveTo = (ev: PointerEvent) => {
+			if (ev.pointerId !== id) return;
+			dy = ev.clientY - startY;
+			setDrag({ index, dy, rowH });
+		};
+		const end = (ev: PointerEvent) => {
+			if (ev.pointerId !== id) return;
+			window.removeEventListener("pointermove", moveTo);
+			window.removeEventListener("pointerup", end);
+			window.removeEventListener("pointercancel", end);
+			setDrag(null);
+			const to = Math.max(0, Math.min(items.length - 1, index + Math.round(dy / rowH)));
+			if (to !== index) moveInQueue(index, to);
+		};
+		window.addEventListener("pointermove", moveTo);
+		window.addEventListener("pointerup", end);
+		window.addEventListener("pointercancel", end);
+	};
+	if (!items.length) return <p className="music-queue-empty">Nothing in the queue</p>;
+	const target = drag ? Math.max(0, Math.min(items.length - 1, drag.index + Math.round(drag.dy / drag.rowH))) : -1;
+	return (
+		<ol ref={list} className={`music-queue${drag ? " moving" : ""}`} aria-label="Up next">
+			{items.map((x, i) => {
+				const song = songs.find((m) => m.id === x.id);
+				if (!song?.attachment) return null;
+				let offset = 0;
+				if (drag) {
+					if (i === drag.index) offset = drag.dy;
+					else if (drag.index < target && i > drag.index && i <= target) offset = -drag.rowH;
+					else if (drag.index > target && i < drag.index && i >= target) offset = drag.rowH;
+				}
+				return <QueueRow key={x.id} item={x} song={song} why={whyOf(x)} index={i} offset={offset} dragging={drag?.index === i} onGrip={onGrip} />;
+			})}
+		</ol>
+	);
+}
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const PART_NAMES = { morning: "morning", afternoon: "afternoon", evening: "evening", night: "late-night" } as const;
+
+/** Why shuffle chose a song, as a person would say it (`nameOf`: who sent it, as this chat names them). */
+export function whyText(r: ShuffleReason, nameOf: (userId: number) => string): string {
+	switch (r.kind) {
+		case "comeback":
+			return r.days >= 60 ? "You used to love this" : r.days >= 14 ? `Haven't heard it in ${Math.round(r.days / 7)} weeks` : `Haven't heard it in ${r.days} days`;
+		case "repeat":
+			return "On repeat lately";
+		case "favorite":
+			return "One of your favorites";
+		case "daypart":
+			return `Your ${PART_NAMES[r.part]} song`;
+		case "weekday":
+			return `You play this on ${DAY_NAMES[r.day]}s`;
+		case "season":
+			return "You loved this around this time";
+		case "anniversary":
+			return `${nameOf(r.senderId) || "Someone"} sent this ${r.years === 1 ? "a year" : `${r.years} years`} ago today`;
+		case "fresh":
+			return `New from ${nameOf(r.senderId) || "this chat"}`;
+		case "morning":
+			return "How you start your day";
+		case "flow":
+			return "Keeps the mood going";
+		case "artist":
+			return `Because you like ${r.artist}`;
+		case "loved":
+			return "You loved this";
+		case "chat":
+			return `${r.listeners} people here played it through`;
+		case "discover":
+			return "Something new for you";
+	}
+}
+
+/** The song that comes next, where the playing one's name is in the row while the player is open: a tap plays it; with shuffle, why it is the one. */
+function NextUp({ song, why }: { song: LiveMessage | null; why: string | null }) {
+	const a = song?.attachment ?? null;
+	const cover = useCover(a);
 	if (!song || !a) return <span className="music-next music-next-none">Nothing next</span>;
 	const { title, artist } = songNames(a);
 	return (
-		<button type="button" className="music-next" aria-label={`Next: ${title} by ${artist}`} onClick={() => void playSong(song, null)}>
-			{cover ? (
-				<img className="music-next-cover" src={cover} alt="" draggable={false} />
-			) : (
-				<span className="music-next-cover music-cover-empty">
-					<Icons.Music />
-				</span>
-			)}
+		<button type="button" className="music-next" aria-label={`Next: ${title} by ${artist}`} onClick={() => playNext(song)}>
+			<SmallCover cover={cover} className="music-next-cover" />
 			<span className="music-row-names">
-				<span className="music-next-label">Next</span>
+				<span className="music-next-head">
+					<span className="music-next-label">Next</span>
+					{why && (
+						<span className="music-next-why">
+							<span className="music-next-spark" aria-hidden="true">
+								✦
+							</span>
+							{why}
+						</span>
+					)}
+				</span>
 				<span className="music-next-song" dir="auto">
 					{title} by {artist}
 				</span>
@@ -153,9 +458,18 @@ const reveal = (shown: number, total: number) => `inset(0 0 ${Math.max(0, total 
 
 export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 	const s = useStore(music, (x) => x);
+	const meId = useMeId();
+	const chatRow = useStore(contacts, (c) => (s.track ? (c.byConv[s.track.conversationId] ?? null) : null));
 	// (the chat's songs: what comes next follows them as they load and change)
 	const songs = useStore(chats, (c) => (s.track ? c[s.track.conversationId]?.messages : undefined));
-	const coming = s.expanded ? upNext(songsOf(songs), s) : null;
+	const chatSongs = songsOf(songs);
+	const ahead = s.expanded ? queueOf(chatSongs, s) : [];
+	const coming = ahead[0] ? (chatSongs.find((m) => m.id === ahead[0]!.id) ?? null) : null;
+	const playingSong = s.track ? (chatSongs.find((m) => m.id === s.track!.messageId) ?? null) : null;
+	// (what was learnt about the songs: the part they love, a group's favorites)
+	useStore(learnt, (l) => l);
+	const [queueOpen, setQueueOpen] = useState(false);
+	const [palette, setPalette] = useState<Palette | null>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const small = useRef<HTMLElement>(null);
 	const big = useRef<HTMLSpanElement>(null);
@@ -257,6 +571,20 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 		};
 	};
 
+	// the song's colors, from its cover (the open player takes them)
+	useEffect(() => {
+		const cover = s.cover;
+		if (!cover) {
+			setPalette(null);
+			return undefined;
+		}
+		let live = true;
+		void paletteOf(cover).then((p) => live && setPalette(p));
+		return () => {
+			live = false;
+		};
+	}, [s.cover]);
+
 	useEscape(close, s.expanded);
 	// (pulled down in one chat, it is folded again in the next: the messages come first)
 	useEffect(() => () => setExpanded(false), []);
@@ -264,20 +592,30 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 	const { track, playing, position, duration, expanded, cover, order, shuffle } = s;
 	const total = duration || track.attachment.meta.durationMs || 0;
 	const toggle = () => (playing ? pause() : void resume());
+	// who sent a song, as this chat names them
+	const nameOf = (userId: number): string => {
+		if (userId === meId) return "You";
+		if (!chatRow) return "";
+		return isGroup(chatRow) ? memberName(chatRow.conversationId, userId) : displayName(chatRow);
+	};
+	const whyOf = (x: QueueItem): string | null => (x.by === "added" ? "Added by you" : x.by === "moved" ? "Moved by you" : shuffle && x.why ? whyText(x.why, nameOf) : null);
+	const colors = palette
+		? ({ "--song-accent": palette.accent, "--song-on-accent": palette.onAccent, "--glow-1": palette.glow[0], "--glow-2": palette.glow[1], "--glow-3": palette.glow[2] } as CSSProperties)
+		: undefined;
+	const favorite = playingSong ? favoritePartOf(playingSong) : null;
 
 	return (
 		<div
 			ref={root}
-			className={`music-bar${expanded ? " expanded" : ""}${closing ? " closing" : ""}${attachedBelow ? " attached-below" : ""}`}
+			className={`music-bar${expanded ? " expanded" : ""}${closing ? " closing" : ""}${attachedBelow ? " attached-below" : ""}${palette ? " colored" : ""}`}
 			role="region"
 			aria-label="Now playing"
+			style={colors}
 		>
 			{expanded &&
 				host &&
 				createPortal(<div className={`music-backdrop${closing ? " leaving" : ""}`} aria-hidden="true" onClick={close} />, host)}
-			{expanded && (
-				<Smoke cover={cover} box={smoke} />
-			)}
+			{expanded && <Smoke cover={cover} box={smoke} glow={!!palette} />}
 			{expanded && (
 				<div ref={panel} className="music-expanded">
 					<button type="button" className="music-grabber music-fade" aria-label="Fold the player" onClick={close} />
@@ -289,20 +627,16 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 						<span className="music-artist" dir="auto">
 							{track.artist}
 						</span>
+						{playingSong && <Crowd n={chatLoveOf(playingSong)} />}
 					</div>
-					<input
-						className="music-seek music-fade"
-						type="range"
-						min={0}
-						max={Math.max(1, total)}
-						step={250}
-						value={Math.min(position, total || position)}
-						aria-label="Position"
-						onChange={(e) => seek(Number(e.target.value))}
-						style={{ "--done": `${total ? (position / total) * 100 : 0}%` } as CSSProperties}
-					/>
+					<Seek position={position} total={total} favorite={favorite} />
 					<div className="music-times music-fade">
 						<span>{clockDuration(position)}</span>
+						{s.introSkipped !== null && (
+							<button type="button" className="music-intro" onClick={playIntro}>
+								Intro skipped · <strong>Play it</strong>
+							</button>
+						)}
 						<span>{total ? clockDuration(total) : ""}</span>
 					</div>
 					<div className="music-controls music-fade">
@@ -329,6 +663,25 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 							<Icons.Shuffle />
 						</button>
 					</div>
+					<div className="music-extras music-fade">
+						<Heart song={playingSong} />
+						<button
+							type="button"
+							className={`music-mix${s.mix ? " on" : ""}`}
+							aria-pressed={s.mix}
+							title={s.mix ? "Songs flow into each other, on the beat" : "Mix: songs flow into each other, like a DJ's set"}
+							onClick={() => setMix(!s.mix)}
+						>
+							<span className="music-mix-spark" aria-hidden="true">
+								✦
+							</span>
+							Mix
+						</button>
+						<button type="button" className={`music-queue-toggle${queueOpen ? " on" : ""}`} aria-pressed={queueOpen} aria-label="Queue" title="Up next" onClick={() => setQueueOpen(!queueOpen)}>
+							<Icons.Queue />
+						</button>
+					</div>
+					{queueOpen && <Queue items={ahead} songs={chatSongs} whyOf={whyOf} />}
 				</div>
 			)}
 			<div ref={row} className="music-row">
@@ -356,7 +709,7 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 						</span>
 					</span>
 				</button>
-				{expanded && <NextUp song={coming} />}
+				{expanded && <NextUp song={coming} why={ahead[0] ? whyOf(ahead[0]) : null} />}
 				<Equalizer />
 				<button type="button" className="music-btn music-row-play" aria-label={playing ? "Pause" : "Play"} tabIndex={expanded ? -1 : undefined} onClick={toggle}>
 					{playing ? <Icons.Pause /> : <Icons.Play />}

@@ -2,12 +2,23 @@
 // chats change (its bar sits under whichever header is on screen). The sound
 // goes through an analyser, which drives the six-bar equalizer and the
 // cover's light (brighter on a stronger beat).
+//
+// Two decks, like a DJ's (docs/MUSIC-BRAIN.md, phase 2): the song playing,
+// and the one that comes next, already loaded (Next starts it at once). Each
+// song plays as loud as the others (its DNA's loudness), without the silence
+// before and after its music; with Mix on, the next one comes in on the beat
+// while this one goes (both through the same analyser).
 import type { LiveMessage, WireAttachment } from "../../shared/api/types";
 import { createStore } from "../../shared/lib/store";
 import { chats } from "../state/stores";
 import { showToast } from "./feedback";
 import { holdPicture, letGoPicture, loadPoster, markPlayed, videoAddress } from "./media";
 import { claimSound, releaseSound } from "./sound";
+import { beginListen, dismissListen, endListen, heardShare, introSkipOf, introWanted, knownOf, loadLearnt, noteProgress, noteSeek, planFor } from "./listening";
+import { ensureDna, savingData } from "./dna";
+import { gainDbOf, mixPlan } from "../../../shared/dna.ts";
+import type { ListenOutcome } from "../../../shared/listening.ts";
+import type { ShuffleReason } from "../../../shared/shuffle.ts";
 
 export interface Track {
 	messageId: number;
@@ -33,30 +44,49 @@ export interface MusicState {
 	cover: string | null;
 	order: PlayOrder;
 	shuffle: boolean;
-	/** with shuffle: the song picked to come next (its message id) */
-	shuffleNext: number | null;
+	/** with shuffle: the songs picked to come next, in order, and why (smart shuffle: docs/MUSIC-BRAIN.md) */
+	plan: QueueItem[];
+	/** put in the queue by hand (Play Next, moved in the queue): before what shuffle or the order would play */
+	byHand: QueueItem[];
+	/** taken out of the queue in this round (message ids): passed over */
+	dismissed: number[];
+	/** songs mixed into each other (phase 2): on the beat, overlapping */
+	mix: boolean;
+	/** the intro was skipped for them, to here (ms): "play it" is offered a moment */
+	introSkipped: number | null;
 }
+
+/** A song in the queue ahead (phase 3): its message, why shuffle chose it, whether they put it there. */
+export interface QueueItem {
+	id: number;
+	why: ShuffleReason | null;
+	byHand: boolean;
+	/** what they did to it: added it (Play Next), or moved it */
+	by?: "added" | "moved";
+}
+/** how far ahead the queue is shown (and planned) */
+export const QUEUE_SIZE = 5;
 
 // (the order and shuffle stay as this device last left them)
 const PREFS_KEY = "rivo.music";
-function savedPrefs(): { order: PlayOrder; shuffle: boolean } {
+function savedPrefs(): { order: PlayOrder; shuffle: boolean; mix: boolean } {
 	try {
-		const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as { order?: unknown; shuffle?: unknown };
-		return { order: p.order === "up" ? "up" : "down", shuffle: p.shuffle === true };
+		const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as { order?: unknown; shuffle?: unknown; mix?: unknown };
+		return { order: p.order === "up" ? "up" : "down", shuffle: p.shuffle === true, mix: p.mix === true };
 	} catch {
-		return { order: "down", shuffle: false };
+		return { order: "down", shuffle: false, mix: false };
 	}
 }
 function savePrefs(): void {
-	const { order, shuffle } = music.get();
+	const { order, shuffle, mix } = music.get();
 	try {
-		localStorage.setItem(PREFS_KEY, JSON.stringify({ order, shuffle }));
+		localStorage.setItem(PREFS_KEY, JSON.stringify({ order, shuffle, mix }));
 	} catch {
 		/* private mode: for this visit only */
 	}
 }
 
-export const music = createStore<MusicState>({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, ...savedPrefs(), shuffleNext: null });
+export const music = createStore<MusicState>({ track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, ...savedPrefs(), plan: [], byHand: [], dismissed: [], introSkipped: null });
 
 const BANDS = 6;
 /** What the equalizer and the cover's light read every frame (not in the store: 60 times a second). */
@@ -67,7 +97,14 @@ export function onFrame(fn: () => void): () => void {
 	return () => frameListeners.delete(fn);
 }
 
+/** the deck playing (the song heard), and the other one: the next song, loaded ahead */
 let audio: HTMLAudioElement | null = null;
+let standby: HTMLAudioElement | null = null;
+/** the message whose song the other deck holds */
+let standbyFor: number | null = null;
+/** each deck's own volume, in the graph (loudness, and its fade when mixing); none where the decks are not routed (iPhones) */
+const deckGain = new Map<HTMLAudioElement, GainNode>();
+
 let ctx: AudioContext | null = null;
 let analyser: AnalyserNode | null = null;
 let beatAnalyser: AnalyserNode | null = null;
@@ -103,32 +140,58 @@ export function songNames(a: WireAttachment): { title: string; artist: string } 
 /** Pauses the song (when a voice message or a video starts). */
 const pauseForOther = () => audio?.pause();
 
-function element(): HTMLAudioElement {
-	if (audio) return audio;
+/** One deck: it speaks only while it is the one playing (the other is loading, or fading out). */
+function makeDeck(): HTMLAudioElement {
 	const a = new Audio();
 	a.preload = "auto";
-	a.ontimeupdate = () => music.set((s) => ({ ...s, position: a.currentTime * 1000 }));
-	a.ondurationchange = () => Number.isFinite(a.duration) && music.set((s) => ({ ...s, duration: a.duration * 1000 }));
+	a.ontimeupdate = () => {
+		if (a !== audio) return;
+		const s = music.get();
+		noteProgress(a.currentTime * 1000, { expanded: s.expanded, durationMs: Number.isFinite(a.duration) ? a.duration * 1000 : 0 });
+		music.set((x) => ({ ...x, position: a.currentTime * 1000 }));
+		watchTheEnd();
+	};
+	a.ondurationchange = () => a === audio && Number.isFinite(a.duration) && music.set((s) => ({ ...s, duration: a.duration * 1000 }));
 	a.onplay = () => {
+		if (a !== audio) return;
 		claimSound(pauseForOther);
 		music.set((s) => ({ ...s, playing: true }));
 		followSong();
 		startFrames();
 	};
 	a.onpause = () => {
+		if (a !== audio) return;
 		shadow?.pause();
 		music.set((s) => ({ ...s, playing: false }));
 	};
-	a.onseeked = () => followSong();
-	a.onended = () => {
-		if (!next()) music.set((s) => ({ ...s, playing: false, position: 0 }));
-	};
+	a.onseeked = () => a === audio && followSong();
+	a.onended = () => a === audio && songEnded();
 	a.onerror = () => {
+		if (a !== audio) {
+			// (the next one could not be loaded ahead: it is loaded when it comes)
+			if (a === standby) standbyFor = null;
+			return;
+		}
 		music.set((s) => ({ ...s, playing: false }));
 		showToast("This song can't be played on this device.", { icon: "error" });
 	};
-	audio = a;
 	return a;
+}
+
+function element(): HTMLAudioElement {
+	if (!audio) {
+		audio = makeDeck();
+		standby = makeDeck();
+	}
+	return audio;
+}
+
+/** A deck emptied (its file let go). */
+function emptyDeck(d: HTMLAudioElement | null): void {
+	if (!d) return;
+	d.pause();
+	d.removeAttribute("src");
+	d.load();
 }
 
 /**
@@ -160,7 +223,12 @@ function followSong(): void {
 }
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => (document.visibilityState === "visible" ? followSong() : shadow?.pause()));
 
-/** The analyser, set up on the first play (a browser allows sound only after a tap). */
+/**
+ * The analyser, set up on the first play (a browser allows sound only after
+ * a tap): both decks, each through its own volume, into one bus, into the
+ * analyser and the speakers. (iPhones: the decks play on their own, and the
+ * analyser listens to a silent copy of the one playing.)
+ */
 function connect(a: HTMLAudioElement): void {
 	if (ctx) {
 		void ctx.resume().catch(() => undefined);
@@ -170,25 +238,32 @@ function connect(a: HTMLAudioElement): void {
 	if (!AudioCtx) return;
 	try {
 		ctx = new AudioCtx();
-		let heard: HTMLAudioElement = a;
-		if (SHADOW) {
-			shadow = new Audio();
-			shadow.preload = "auto";
-			shadow.src = a.src;
-			heard = shadow;
-		}
-		const source = ctx.createMediaElementSource(heard);
 		// the copy is listened to, never heard (its volume through the graph: a muted element would give the analyser silence)
 		const out: AudioNode = SHADOW ? ctx.createGain() : ctx.destination;
 		if (out instanceof GainNode) {
 			out.gain.value = 0;
 			out.connect(ctx.destination);
 		}
+		const bus = ctx.createGain();
+		if (SHADOW) {
+			shadow = new Audio();
+			shadow.preload = "auto";
+			shadow.src = a.src;
+			ctx.createMediaElementSource(shadow).connect(bus);
+		} else {
+			for (const d of [audio, standby]) {
+				if (!d) continue;
+				const g = ctx.createGain();
+				ctx.createMediaElementSource(d).connect(g);
+				g.connect(bus);
+				deckGain.set(d, g);
+			}
+		}
 		// the bars: a little smoothing (their own easing does the rest)
 		analyser = ctx.createAnalyser();
 		analyser.fftSize = 2048;
 		analyser.smoothingTimeConstant = 0.5;
-		source.connect(analyser);
+		bus.connect(analyser);
 		analyser.connect(out);
 		freq = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4));
 		const hzPerBin = ctx.sampleRate / analyser.fftSize;
@@ -204,7 +279,7 @@ function connect(a: HTMLAudioElement): void {
 		beatAnalyser = ctx.createAnalyser();
 		// (a short window, ~11 ms: the hit is seen as it starts)
 		beatAnalyser.fftSize = 512;
-		source.connect(lowpass);
+		bus.connect(lowpass);
 		lowpass.connect(beatAnalyser);
 		// (Safari reads an analyser only when the graph pulls it: through the silent end too)
 		if (SHADOW) beatAnalyser.connect(out);
@@ -213,7 +288,43 @@ function connect(a: HTMLAudioElement): void {
 		ctx = null;
 		analyser = null;
 		shadow = null;
+		deckGain.clear();
 	}
+}
+
+// ─── Each song as loud as the next; the decks' volumes ────────────────────
+
+/** Whatever a deck's volume was set to do next is let go (it stays where it is now). */
+function holdVolume(g: GainNode, now: number): void {
+	try {
+		if (typeof g.gain.cancelAndHoldAtTime === "function") g.gain.cancelAndHoldAtTime(now);
+		else {
+			const v = g.gain.value;
+			g.gain.cancelScheduledValues(0);
+			g.gain.value = v;
+		}
+	} catch {
+		g.gain.cancelScheduledValues(0);
+	}
+}
+
+/** A deck's volume, reached over `seconds` (0: at once). */
+function setDeckVolume(d: HTMLAudioElement | null, value: number, seconds = 0.4): void {
+	const g = d ? deckGain.get(d) : undefined;
+	if (!g || !ctx) return;
+	const now = ctx.currentTime;
+	holdVolume(g, now);
+	try {
+		if (seconds <= 0) g.gain.setValueAtTime(value, now);
+		else g.gain.setTargetAtTime(value, now, seconds / 3);
+	} catch {
+		g.gain.value = value;
+	}
+}
+
+/** How loud a song should be played (its DNA's loudness brought to the target; 1 when it is not known). */
+function loudnessOf(m: Pick<LiveMessage, "attachment">): number {
+	return 10 ** (gainDbOf(knownOf(m).dna) / 20);
 }
 
 // The beat: the kick drum's loudness (the song through a low-pass) against
@@ -362,6 +473,16 @@ function letGoCover(): void {
 	heldCover = null;
 }
 
+/**
+ * How the song playing ends when another starts (for smart shuffle): picked
+ * by hand unless Next or the song shown as next said otherwise.
+ */
+let leaving: ListenOutcome = "pick";
+/** the song starting was shuffle's choice (a skip of it says more) */
+let byShuffle = false;
+/** how a song came: by hand (from the start), or as the next one (its intro may be skipped for them) */
+type Arrival = "hand" | "next";
+
 /** Plays a song message (from the start; the one playing just toggles). */
 export async function playSong(m: LiveMessage, meId: number | null): Promise<void> {
 	const a = m.attachment;
@@ -369,37 +490,118 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	if (meId !== null) me = meId;
 	const cur = music.get().track;
 	if (cur?.messageId === m.id) {
+		leaving = "pick";
 		if (audio?.paused) await resume();
 		else pause();
 		return;
 	}
+	await startTrack(m, "hand");
+}
+
+/** Where a song starts: past the silence before its music (its DNA), or past an intro they always skip (as the next one). */
+function startOf(m: LiveMessage, arrival: Arrival): { ms: number; introSkipped: number | null } {
+	const silence = Math.min(6000, knownOf(m).dna?.introEndMs ?? 0);
+	const intro = arrival === "next" ? introSkipOf(m) : null;
+	if (intro !== null && intro > silence) return { ms: intro, introSkipped: intro };
+	return { ms: silence >= 300 ? silence : 0, introSkipped: null };
+}
+
+/** Puts a deck at `ms` (now, or once it knows its length). */
+function cue(d: HTMLAudioElement, ms: number): void {
+	if (ms <= 0) return;
+	const go = () => {
+		try {
+			d.currentTime = ms / 1000;
+		} catch {
+			/* not seekable yet */
+		}
+	};
+	if (d.readyState >= 1) go();
+	else d.addEventListener("loadedmetadata", go, { once: true });
+}
+
+/**
+ * Starts a song: on the deck that has it loaded already (at once), else on
+ * the playing deck. `mixing`: the deck playing now goes on, fading out (Mix).
+ */
+async function startTrack(m: LiveMessage, arrival: Arrival, { mixing = false, at = null as number | null } = {}): Promise<void> {
+	const a = m.attachment!;
+	if (!mixing) finishMix();
+	const cur = music.get().track;
+	// (the song shuffle had planned next: the rest of its plan stays; another one: planned again)
+	const planned = upNext(songsOfChat())?.id === m.id;
+	endListen(leaving);
+	leaving = "pick";
+	const chosen = byShuffle;
+	byShuffle = false;
 	const { title, artist } = songNames(a);
 	const track: Track = { messageId: m.id, conversationId: m.conversationId, attachment: a, title, artist, unplayedFromOther: m.senderId !== me && !m.playedAt };
 	letGoCover();
 	// (another chat: a new round of shuffle, a new way back)
-	if (cur && cur.conversationId !== m.conversationId) {
+	const otherChat = !!cur && cur.conversationId !== m.conversationId;
+	if (otherChat) {
 		heard.clear();
 		history.length = 0;
 	}
 	if (cur && !goingBack) history.push(cur.messageId);
 	goingBack = false;
 	heard.add(m.id);
-	music.set((s) => ({ ...s, track, position: 0, duration: a.meta.durationMs ?? 0, cover: null }));
-	pickShuffleNext();
+	const start = at !== null ? { ms: at, introSkipped: null } : startOf(m, arrival);
+	music.set((s) => ({
+		...s,
+		track,
+		position: start.ms,
+		duration: a.meta.durationMs ?? 0,
+		cover: null,
+		introSkipped: start.introSkipped,
+		byHand: otherChat ? [] : s.byHand.filter((x) => x.id !== m.id),
+		plan: otherChat || !planned ? [] : s.plan.filter((x) => x.id !== m.id),
+		dismissed: otherChat ? [] : s.dismissed,
+	}));
+	beginListen(m, { shuffle: chosen, introSkippedTo: start.introSkipped });
+	// ("play it" is offered a few seconds)
+	if (start.introSkipped !== null) window.setTimeout(() => music.get().track?.messageId === m.id && music.set((s) => ({ ...s, introSkipped: null })), 8000);
 	// (the bars and the beat learn the new song from its start)
 	floors.fill(Number.NaN);
 	ceilings.fill(Number.NaN);
 	energies.length = 0;
-	const el = element();
-	// (it streams: the server answers ranges)
-	el.src = videoAddress(a);
+	element();
+	const url = videoAddress(a);
+	let el: HTMLAudioElement;
+	if (standby && standbyFor === m.id && standby.getAttribute("src")) {
+		// loaded ahead: the decks swap
+		el = standby;
+		standby = audio;
+		audio = el;
+		if (!mixing) emptyDeck(standby);
+		if (Math.abs(el.currentTime * 1000 - start.ms) > 250) cue(el, start.ms);
+	} else {
+		el = audio!;
+		if (mixing) {
+			// (the playing deck fades; the new song goes on the other one)
+			el = standby!;
+			standby = audio;
+			audio = el;
+		}
+		el.src = url;
+		cue(el, start.ms);
+	}
+	standbyFor = null;
 	connect(el);
+	setDeckVolume(el, mixing ? 0 : loudnessOf(m), 0);
 	// (the copy starts in the same tap: a phone lets it play only then)
 	if (shadow) {
 		if (shadow.src !== el.src) shadow.src = el.src;
 		void shadow.play().catch(() => undefined);
 	}
 	updateMediaSession(track, null);
+	pickShuffleNext();
+	// what this listener's listens taught about the chat's songs (then the pick, the start, the loudness know them)
+	void loadLearnt(m.conversationId).then((fresh) => {
+		if (!fresh || music.get().track?.messageId !== m.id) return;
+		pickShuffleNext(true);
+		if (!mixing) setDeckVolume(el, loudnessOf(m), 1.5);
+	});
 	let played = true;
 	try {
 		await el.play();
@@ -410,6 +612,14 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	}
 	// listened: only once it really played, and is still the one playing
 	if (played && track.unplayedFromOther && music.get().track?.messageId === m.id) markPlayed(m.id);
+	if (played) {
+		// a moment in: its DNA if nobody has worked it out yet, and the next one loaded ahead
+		window.setTimeout(() => {
+			if (music.get().track?.messageId !== m.id) return;
+			void ensureDna(m);
+			loadNext();
+		}, 4000);
+	}
 	if (a.hasPoster) {
 		loadPoster(a)
 			.then((cover) => {
@@ -424,6 +634,130 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	}
 }
 
+// ─── The next song, ready; the end of this one ────────────────────────────
+
+/** Loads the song that comes next on the other deck (and its cover), so it starts at once. Saving data: only in the last half minute. */
+function loadNext(): void {
+	const t = music.get().track;
+	if (!t || !audio || !standby || mixingNow) return;
+	const target = upNext(songsOfChat());
+	if (!target?.attachment || standbyFor === target.id) return;
+	if (savingData() && (audio.duration || 0) - audio.currentTime > 30) return;
+	standbyFor = target.id;
+	standby.src = videoAddress(target.attachment);
+	standby.preload = "auto";
+	setDeckVolume(standby, 0, 0);
+	cue(standby, startOf(target, "next").ms);
+	if (target.attachment.hasPoster) void loadPoster(target.attachment).catch(() => undefined);
+}
+
+/** The song came to its end (or to the end of its music): the next one, else it stops. */
+function songEnded(): void {
+	endListen("complete");
+	if (!next()) {
+		audio?.pause();
+		music.set((s) => ({ ...s, playing: false, position: 0 }));
+	}
+}
+
+/**
+ * Watched as the song plays: at the end of its music (the silence after it
+ * is not played), the next song; with Mix on and the next one loaded, the
+ * next one comes in that much earlier, overlapping this one.
+ */
+function watchTheEnd(): void {
+	const a = audio;
+	const t = music.get().track;
+	if (!a || !t || a.paused || mixingNow) return;
+	const songs = songsOfChat();
+	const playing = songs.find((m) => m.id === t.messageId);
+	const durMs = (Number.isFinite(a.duration) ? a.duration : 0) * 1000 || t.attachment.meta.durationMs || 0;
+	if (!playing || !durMs) return;
+	const pos = a.currentTime * 1000;
+	const target = upNext(songs);
+	if (savingData() && durMs - pos <= 30_000) loadNext();
+	const plan = mixPlan(knownOf(playing).dna, target ? knownOf(target).dna : null, durMs);
+	const canMix = music.get().mix && !!target && standbyFor === target.id && !!standby && standby.readyState >= 2 && deckGain.size > 0;
+	if (canMix && pos >= plan.endAtMs - plan.fadeMs) {
+		void mixInto(target, plan.fadeMs);
+		return;
+	}
+	// (the silence after its music: not played; a little before the very end, the browser ends it)
+	if (plan.endAtMs < durMs - 300 && pos >= plan.endAtMs) songEnded();
+}
+
+// ─── Mix ──────────────────────────────────────────────────────────────────
+
+/** the deck fading out while the next song comes in (and when it is done) */
+let mixingNow: { deck: HTMLAudioElement; timer: number } | null = null;
+
+/** An equal-power fade over `seconds` (the two together never dip nor swell): up to `top`, or down from it. */
+function fade(d: HTMLAudioElement, top: number, seconds: number, up: boolean): void {
+	const g = deckGain.get(d);
+	if (!g || !ctx) return;
+	const steps = 64;
+	const curve = new Float32Array(steps);
+	for (let i = 0; i < steps; i++) {
+		const x = i / (steps - 1);
+		curve[i] = top * (up ? Math.sin((x * Math.PI) / 2) : Math.cos((x * Math.PI) / 2));
+	}
+	const now = ctx.currentTime;
+	g.gain.cancelScheduledValues(0);
+	try {
+		g.gain.setValueCurveAtTime(curve, now, seconds);
+	} catch {
+		g.gain.value = up ? top : 0;
+	}
+}
+
+/**
+ * The next song comes in while this one goes, over `fadeMs`: started where
+ * its first beat lands on this one's next beat (when both tempos are known
+ * and go together), each fading as the other rises.
+ */
+async function mixInto(target: LiveMessage, fadeMs: number): Promise<void> {
+	const from = audio;
+	const t = music.get().track;
+	if (!from || !t || !standby) return;
+	const songs = songsOfChat();
+	const playing = songs.find((m) => m.id === t.messageId);
+	const cur = playing ? knownOf(playing).dna : null;
+	const nxt = knownOf(target).dna;
+	let at: number | null = null;
+	if (cur?.bpm && nxt?.bpm && Math.abs(cur.bpm / nxt.bpm - 1) < 0.06) {
+		// this one's next beat, a moment from now; the next one's first beat after its start
+		const p = from.currentTime * 1000;
+		const pc = 60000 / cur.bpm;
+		const lead = (cur.beatMs + Math.ceil((p + 80 - cur.beatMs) / pc) * pc) - p;
+		const pn = 60000 / nxt.bpm;
+		const s2 = startOf(target, "next").ms;
+		const b2 = nxt.beatMs + Math.ceil((s2 - nxt.beatMs) / pn) * pn;
+		at = Math.max(0, Math.round(b2 - lead));
+	}
+	const seconds = fadeMs / 1000;
+	mixingNow = {
+		deck: from,
+		timer: window.setTimeout(() => finishMix(), fadeMs + 150),
+	};
+	fade(from, deckGain.get(from)?.gain.value ?? 1, seconds, false);
+	leaving = "complete";
+	byShuffle = music.get().shuffle;
+	await startTrack(target, "next", { mixing: true, at });
+	fade(audio!, loudnessOf(target), seconds, true);
+}
+
+/** The mix is over (or cut short: a pause, a seek, another song): the old deck stops, the new one at its own volume. */
+function finishMix(): void {
+	const m = mixingNow;
+	if (!m) return;
+	mixingNow = null;
+	window.clearTimeout(m.timer);
+	if (m.deck !== audio) emptyDeck(m.deck);
+	const t = music.get().track;
+	const playing = t ? songsOfChat().find((x) => x.id === t.messageId) : undefined;
+	if (audio && playing) setDeckVolume(audio, loudnessOf(playing), 0.3);
+}
+
 export async function resume(): Promise<void> {
 	if (!audio || !music.get().track) return;
 	void ctx?.resume().catch(() => undefined);
@@ -435,13 +769,31 @@ export async function resume(): Promise<void> {
 }
 
 export function pause(): void {
+	finishMix();
 	audio?.pause();
 }
 
 export function seek(ms: number): void {
 	if (!audio) return;
+	finishMix();
+	noteSeek(ms);
 	audio.currentTime = Math.max(0, ms / 1000);
-	music.set((s) => ({ ...s, position: ms }));
+	music.set((s) => ({ ...s, position: ms, introSkipped: null }));
+}
+
+/** They want the intro that was skipped for them: back to the start (and this listen does not say they skip it). */
+export function playIntro(): void {
+	introWanted();
+	if (!audio) return;
+	audio.currentTime = 0;
+	music.set((s) => ({ ...s, position: 0, introSkipped: null }));
+}
+
+/** Mix on (songs into each other) or off. */
+export function setMix(mix: boolean): void {
+	music.set((s) => ({ ...s, mix }));
+	savePrefs();
+	pickShuffleNext(true);
 }
 
 /** The songs of a chat (the playing one's), oldest first. */
@@ -460,45 +812,168 @@ const history: number[] = [];
 /** the next playSong is a step back (it is not added to the way back) */
 let goingBack = false;
 
-/** With shuffle on: picks the song to come next, at random, among those not played in this round. */
-function pickShuffleNext(): void {
+/**
+ * With shuffle on: plans the songs to come next (the queue, as far as
+ * QUEUE_SIZE) among those not played in this round — by what the listener's
+ * listens taught and the moment they are in (smart shuffle:
+ * docs/MUSIC-BRAIN.md), and why. What was planned before stays (`fresh`:
+ * planned again from the start: something new was learnt).
+ */
+function pickShuffleNext(fresh = false): void {
 	const s = music.get();
 	if (!s.shuffle || !s.track) {
-		if (s.shuffleNext !== null) music.set((x) => ({ ...x, shuffleNext: null }));
+		if (s.plan.length) music.set((x) => ({ ...x, plan: [] }));
+		queueChanged();
 		return;
 	}
-	const left = songsOfChat().filter((m) => m.id !== s.track!.messageId && !heard.has(m.id));
-	const pick = left.length ? left[Math.floor(Math.random() * left.length)]!.id : null;
-	music.set((x) => ({ ...x, shuffleNext: pick }));
+	const songs = songsOfChat();
+	const ids = new Set(songs.map((m) => m.id));
+	const playing = songs.find((m) => m.id === s.track!.messageId) ?? null;
+	const hand = s.byHand.filter((x) => ids.has(x.id));
+	const handIds = new Set(hand.map((x) => x.id));
+	const keep = fresh ? [] : s.plan.filter((x) => ids.has(x.id) && !handIds.has(x.id) && !s.dismissed.includes(x.id) && !heard.has(x.id));
+	const need = QUEUE_SIZE - hand.length - keep.length;
+	let more: QueueItem[] = [];
+	if (need > 0) {
+		const out = new Set<number>([...heard, ...s.dismissed, ...handIds, ...keep.map((x) => x.id)]);
+		const lastId = keep.at(-1)?.id ?? hand.at(-1)?.id;
+		const after = (lastId !== undefined && songs.find((m) => m.id === lastId)) || playing;
+		more = planFor(songs, playing, out, { expanded: s.expanded, mix: s.mix, count: need, after }).map((x) => ({ id: x.song.id, why: x.reason, byHand: false }));
+	}
+	music.set((x) => ({ ...x, plan: [...keep, ...more] }));
+	queueChanged();
+}
+
+/** The queue changed: the song loaded ahead is the one that now comes next. */
+function queueChanged(): void {
+	const head = upNext(songsOfChat());
+	if (standbyFor !== null && standbyFor !== head?.id) {
+		standbyFor = null;
+		loadNext();
+	}
 }
 
 /**
- * The song that comes next, from these songs of the chat (null at the end):
- * with shuffle, the one picked (or, while it is not loaded, the first not
- * played yet); otherwise the next one in the order chosen.
+ * The songs that come next, from these songs of the chat, as far as
+ * QUEUE_SIZE (more when more were put there by hand): first those put there
+ * by hand, then with shuffle what it planned (or, while nothing is planned,
+ * the first not played yet), else the next ones in the order chosen — the
+ * ones taken out passed over.
  */
-export function upNext(songs: readonly LiveMessage[], s: Pick<MusicState, "track" | "order" | "shuffle" | "shuffleNext"> = music.get()): LiveMessage | null {
+export function queueOf(songs: readonly LiveMessage[], s: Pick<MusicState, "track" | "order" | "shuffle" | "plan" | "byHand" | "dismissed"> = music.get()): QueueItem[] {
 	const t = s.track;
-	if (!t) return null;
+	if (!t) return [];
+	const ids = new Set(songs.map((m) => m.id));
+	const out: QueueItem[] = [];
+	const taken = new Set<number>([t.messageId, ...s.dismissed]);
+	const add = (x: QueueItem) => {
+		if (!ids.has(x.id) || taken.has(x.id)) return;
+		taken.add(x.id);
+		out.push(x);
+	};
+	for (const x of s.byHand) add(x);
 	if (s.shuffle) {
-		return songs.find((m) => m.id === s.shuffleNext) ?? songs.find((m) => m.id !== t.messageId && !heard.has(m.id)) ?? null;
+		for (const x of s.plan) if (out.length < QUEUE_SIZE && !heard.has(x.id)) add(x);
+		if (!out.length) {
+			const first = songs.find((m) => !taken.has(m.id) && !heard.has(m.id));
+			if (first) add({ id: first.id, why: null, byHand: false });
+		}
+		return out;
 	}
 	const at = songs.findIndex((m) => m.id === t.messageId);
-	if (at < 0) return null;
-	return songs[at + (s.order === "down" ? 1 : -1)] ?? null;
+	if (at < 0) return out;
+	const step = s.order === "down" ? 1 : -1;
+	for (let i = at + step; i >= 0 && i < songs.length && out.length < QUEUE_SIZE; i += step) add({ id: songs[i]!.id, why: null, byHand: false });
+	return out;
+}
+
+/** The song that comes next (null at the end): the queue's first. */
+export function upNext(songs: readonly LiveMessage[], s: Pick<MusicState, "track" | "order" | "shuffle" | "plan" | "byHand" | "dismissed"> = music.get()): LiveMessage | null {
+	const head = queueOf(songs, s)[0];
+	return head ? (songs.find((m) => m.id === head.id) ?? null) : null;
+}
+
+/**
+ * Play Next (from the chat): the song comes right after the playing one
+ * (before what was put there by hand already). With nothing playing, or
+ * another chat's song playing, it plays now.
+ */
+export function queueNext(m: LiveMessage, meId: number | null): void {
+	const t = music.get().track;
+	if (!m.attachment || m.attachment.kind !== "audio") return;
+	if (!t || t.conversationId !== m.conversationId) {
+		void playSong(m, meId);
+		return;
+	}
+	if (t.messageId === m.id) return;
+	heard.delete(m.id);
+	music.set((s) => ({
+		...s,
+		byHand: [{ id: m.id, why: null, byHand: true, by: "added" }, ...s.byHand.filter((x) => x.id !== m.id)],
+		plan: s.plan.filter((x) => x.id !== m.id),
+		dismissed: s.dismissed.filter((x) => x !== m.id),
+	}));
+	pickShuffleNext();
+	queueChanged();
+	showToast("Plays next");
+}
+
+/** Moves a song in the queue (by its place in queueOf): it, and what is before it, are now theirs (by hand) in that order. */
+export function moveInQueue(from: number, to: number): void {
+	const songs = songsOfChat();
+	const q = queueOf(songs);
+	if (from === to || !q[from] || to < 0 || to >= q.length) return;
+	const order = [...q];
+	const [moved] = order.splice(from, 1);
+	order.splice(to, 0, moved!);
+	const upTo = Math.max(from, to);
+	const hand = order.slice(0, upTo + 1).map((x): QueueItem => ({ ...x, byHand: true, by: x.id === moved!.id ? (x.by ?? "moved") : x.by }));
+	const handIds = new Set(hand.map((x) => x.id));
+	music.set((s) => ({ ...s, byHand: hand, plan: s.plan.filter((x) => !handIds.has(x.id)) }));
+	queueChanged();
+}
+
+/** Takes a song out of the queue (a small "not now" for shuffle to learn); the queue fills up again. */
+export function removeFromQueue(id: number): void {
+	const s = music.get();
+	const m = songsOfChat().find((x) => x.id === id);
+	if (!m || !s.track) return;
+	dismissListen(m, { shuffle: s.shuffle, expanded: s.expanded });
+	music.set((x) => ({ ...x, byHand: x.byHand.filter((y) => y.id !== id), plan: x.plan.filter((y) => y.id !== id), dismissed: [...x.dismissed, id] }));
+	pickShuffleNext();
+	queueChanged();
 }
 
 /** The next song (true when there is one). */
 export function next(): boolean {
 	const target = upNext(songsOfChat());
 	if (!target) return false;
-	void playSong(target, null);
+	playNext(target);
 	return true;
+}
+
+/** Plays the song that comes next (the one playing is left for it: "next", not picked by hand). */
+export function playNext(target: LiveMessage): void {
+	if (!target.attachment) return;
+	leaving = "next";
+	byShuffle = music.get().shuffle;
+	void startTrack(target, "next");
 }
 
 /** Back to the start, or (near the start already) the song before: the one played before it, else the one before it in the order. */
 export function previous(): boolean {
+	finishMix();
 	if (audio && audio.currentTime > 3) {
+		// most of it heard and started again: that says something (and it is a new listen)
+		const t = music.get().track;
+		const m = t ? songsOfChat().find((x) => x.id === t.messageId) : undefined;
+		if (m && heardShare() >= 0.5) {
+			endListen("replay");
+			audio.currentTime = 0;
+			music.set((s) => ({ ...s, position: 0, introSkipped: null }));
+			beginListen(m, { shuffle: false });
+			return true;
+		}
 		seek(0);
 		return true;
 	}
@@ -514,26 +989,30 @@ export function previous(): boolean {
 		const at = songs.findIndex((m) => m.id === s.track!.messageId);
 		target = at >= 0 ? songs[at + (s.order === "down" ? -1 : 1)] : undefined;
 	}
-	if (!target) return false;
+	if (!target?.attachment) return false;
 	goingBack = true;
-	void playSong(target, null);
+	void startTrack(target, "hand");
 	return true;
 }
 
 /** Plays the chat's songs top to bottom, or bottom to top. */
 export function setOrder(order: PlayOrder): void {
-	music.set((s) => ({ ...s, order }));
+	music.set((s) => ({ ...s, order, dismissed: [] }));
 	savePrefs();
+	standbyFor = null;
+	loadNext();
 }
 
 /** Shuffle on (a new round from the song playing) or off. */
 export function setShuffle(shuffle: boolean): void {
-	music.set((s) => ({ ...s, shuffle }));
+	music.set((s) => ({ ...s, shuffle, plan: [], dismissed: [] }));
 	heard.clear();
 	const t = music.get().track;
 	if (t) heard.add(t.messageId);
 	pickShuffleNext();
 	savePrefs();
+	standbyFor = null;
+	loadNext();
 }
 
 export function setExpanded(expanded: boolean): void {
@@ -542,6 +1021,8 @@ export function setExpanded(expanded: boolean): void {
 
 /** Stops and takes the bar away. */
 export function stopMusic(): void {
+	finishMix();
+	endListen("stop");
 	letGoCover();
 	releaseSound(pauseForOther);
 	// (the lock screen lets it go too)
@@ -552,15 +1033,11 @@ export function stopMusic(): void {
 			/* not everywhere */
 		}
 	}
-	for (const el of [audio, shadow]) {
-		if (!el) continue;
-		el.pause();
-		el.removeAttribute("src");
-		el.load();
-	}
+	for (const el of [audio, standby, shadow]) emptyDeck(el);
+	standbyFor = null;
 	heard.clear();
 	history.length = 0;
-	music.set((s) => ({ ...s, track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, shuffleNext: null }));
+	music.set((s) => ({ ...s, track: null, playing: false, position: 0, duration: 0, expanded: false, cover: null, plan: [], byHand: [], dismissed: [], introSkipped: null }));
 }
 
 /** A song message that was deleted: it stops if it is the one playing. */

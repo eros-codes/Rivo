@@ -141,6 +141,18 @@ export const attachmentsApi = {
 	played: (messageId: number) => http.post<Answer<"POST /api/messages/:id/played">>(`/api/messages/${messageId}/played`),
 };
 
+/** Smart shuffle (docs/MUSIC-BRAIN.md): what played, what was learnt, forgetting it. */
+export const musicApi = {
+	listens: (events: Body<"POST /api/music/listens">["events"], keepalive = false) =>
+		http.post<Answer<"POST /api/music/listens">>("/api/music/listens", { events } satisfies Body<"POST /api/music/listens">, { keepalive }),
+	taste: (conversationId: number) => http.get<Answer<"GET /api/music/taste">>(`/api/music/taste${q({ conversationId })}`),
+	summary: () => http.get<Answer<"GET /api/music/summary">>("/api/music/summary"),
+	dna: (attachmentId: number, dna: Body<"POST /api/music/dna">["dna"]) =>
+		http.post<Answer<"POST /api/music/dna">>("/api/music/dna", { attachmentId, dna } satisfies Body<"POST /api/music/dna">),
+	forget: () => http.del<Answer<"DELETE /api/music/history">>("/api/music/history"),
+	love: (attachmentId: number, loved: boolean) => http.post<Answer<"POST /api/music/love">>("/api/music/love", { attachmentId, loved } satisfies Body<"POST /api/music/love">),
+};
+
 export const pushApi = {
 	publicKey: () => http.get<Answer<"GET /api/push/publicKey">>("/api/push/publicKey"),
 	subscribe: (sub: PushSubscriptionJSON) => http.post<Answer<"POST /api/push/subscribe">>("/api/push/subscribe", sub),

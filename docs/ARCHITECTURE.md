@@ -683,8 +683,11 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
     loudness over an ~11 ms window) rising past 1.35 times its own last second's average — taken as it rises, not at its top, so the
     light comes within a frame or two of the hit — at most one per 280 ms. The time, seeking, and
     the controls: the order (down the chat or up it) on the left, previous / play / next, shuffle on
-    the right (each song of the chat once, at random, before any comes again; the order does not
-    apply then). Previous goes back through the songs played before; both settings stay as this
+    the right (each song of the chat once before any comes again; the order does not apply then).
+    Shuffle is smart: it learns from what plays and chooses like a friend who knows their taste,
+    and says why under "Next". Two decks: the next song is loaded ahead (it starts at once), every
+    song plays as loud as the next with no silence between them, and Mix (a pill under the
+    controls) blends one into the next on the beat — all of it in [MUSIC-BRAIN.md](MUSIC-BRAIN.md). Previous goes back through the songs played before; both settings stay as this
     device last left them. It folds again in the next chat;
   - when a song ends, the one that comes next plays; the phone's lock screen shows it (Media
     Session; let go when it is stopped); its recipient playing it marks it listened, like a voice

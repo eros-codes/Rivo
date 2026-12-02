@@ -118,7 +118,7 @@ async function main(): Promise<number> {
 	let code = 0;
 
 	/** Moves one row's wrapped DEK; `store` writes it only if the row still has the old one (1 if it did). */
-	const rotateRow = async (table: "message" | "attachment", id: number, wrapped: string, store: (rewrapped: string) => Promise<number>): Promise<void> => {
+	const rotateRow = async (table: "message" | "attachment" | "serverKey", id: number | string, wrapped: string, store: (rewrapped: string) => Promise<number>): Promise<void> => {
 		try {
 			const dek = unwrapDEK(wrapped, from);
 			const rewrapped = wrapDEK(dek, to);
@@ -184,6 +184,13 @@ async function main(): Promise<number> {
 				);
 			}
 			console.log(`  … ${processed} looked at (attachments too), ${rotated} ${dryRun ? "would move" : "moved"}, ${failed} failed`);
+		}
+		// the server's own keys (the one naming songs: docs/MUSIC-BRAIN.md): a few rows
+		for (const r of await prisma.serverKey.findMany({ where: { key_id: from }, select: { name: true, wrapped_dek: true } })) {
+			processed++;
+			await rotateRow("serverKey", r.name, r.wrapped_dek, async (rewrapped) =>
+				(await prisma.serverKey.updateMany({ where: { name: r.name, key_id: from, wrapped_dek: r.wrapped_dek }, data: { wrapped_dek: rewrapped, key_id: to } })).count,
+			);
 		}
 	} catch (e) {
 		console.error(messageOf(e) ?? e);

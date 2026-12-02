@@ -28,8 +28,8 @@ npm run build && npm run test:e2e  # in a browser (once: npx playwright install 
 npm run loadtest                   # many people chatting at once, measured (not part of check)
 ```
 
-The tests are TypeScript too and are checked against the same `shared/` contract (unit 47,
-api 95, browser 57). They also run on every push to GitHub, in GitHub Actions
+The tests are TypeScript too and are checked against the same `shared/` contract (unit 68,
+api 103, browser 60). They also run on every push to GitHub, in GitHub Actions
 (`.github/workflows/ci.yml`), where the browser tests run in Firefox and WebKit (Safari) as well.
 
 ## Operations
@@ -43,4 +43,5 @@ key rotation and Vault: [`server/ENCRYPTION.md`](server/ENCRYPTION.md). Putting 
 
 Everything else (the folder map, the sync protocol, sessions and CSRF, rate limits, privacy,
 the outbox and undo, upgrade notes from the previous version, and the tests) is in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). How shuffle learns what each person loves:
+[`docs/MUSIC-BRAIN.md`](docs/MUSIC-BRAIN.md).

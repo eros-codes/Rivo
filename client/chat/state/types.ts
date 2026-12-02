@@ -75,6 +75,8 @@ export interface ConvCache {
 }
 
 export type Section = "active" | "contacts" | "archived";
+/** The lists' folders: people (Active Chats and Contacts), groups, channels. */
+export type Folder = "people" | "groups" | "channels";
 
 export type ComposerAction =
 	| { kind: "reply"; message: LiveMessage }

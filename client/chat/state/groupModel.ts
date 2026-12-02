@@ -4,6 +4,10 @@
 import { createStore } from "../../shared/lib/store";
 import type { GroupInfo, GroupMember, ServiceEvent } from "../../shared/api/types";
 
+// A group's people each have their own color for their name (on messages, in the list's previews).
+const SENDER_COLORS = ["#e17076", "#7bc862", "#e5a64e", "#65aadd", "#a695e7", "#ee7aae", "#6ec9cb", "#faa774"];
+export const senderColor = (id: number): string => SENDER_COLORS[Math.abs(id) % SENDER_COLORS.length]!;
+
 /** Loaded groups by conversation id. */
 export const groups = createStore<Record<number, GroupInfo>>({});
 

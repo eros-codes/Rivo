@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Test data for development: 16 people, their contacts and conversations.
+// Test data for development: 16 people, their contacts and conversations,
+// six groups and three channels.
 //
 //   npm run db:seed               fills an empty database
 //   npm run db:seed -- --wipe     empties the database first (everything in it!)
@@ -46,7 +47,7 @@ async function main(): Promise<number> {
 	}
 
 	const s = await seed();
-	console.log(`✓ ${s.users} people, ${s.contacts} contact rows, ${s.conversations} chats, ${s.messages} messages`);
+	console.log(`✓ ${s.users} people, ${s.contacts} contact rows, ${s.conversations} chats, ${s.groups} groups, ${s.channels} channels, ${s.messages} messages`);
 	if (s.photos.added.length) console.log(`✓ pictures: ${s.photos.added.join(", ")}`);
 	if (s.photos.missing.length) {
 		if (s.sharpMissing) console.log("! sharp could not be loaded: no pictures were added");

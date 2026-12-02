@@ -1,0 +1,426 @@
+/* The lists' folders (ui/people/FolderSwitcher.tsx, PeoplePart.tsx):
+   People keeps its pills and cards; Groups and Channels are lists. The
+   switcher floats under the header like it — what scrolls under it is
+   blurred — and the folder on show is a plain orange pill that slides. */
+
+:root {
+	--folder-glass: rgba(255, 255, 255, 0.55);
+	--folder-glass-border: rgba(0, 0, 0, 0.06);
+	--folder-glass-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+	--folder-idle: #3d3d3d;
+	--folder-row: #fffdfd;
+	--folder-row-hover: #fff6f2;
+	--folder-sheet-border: rgba(0, 0, 0, 0.06);
+	--folder-divider: rgba(0, 0, 0, 0.06);
+	--folder-sub: #5c5c5c;
+}
+html.dark-mode {
+	--folder-glass: rgba(40, 40, 40, 0.62);
+	--folder-glass-border: rgba(255, 255, 255, 0.1);
+	--folder-glass-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+	--folder-idle: #c4c4c4;
+	--folder-row: #1f1f1f;
+	--folder-row-hover: #262220;
+	--folder-sheet-border: rgba(255, 255, 255, 0.08);
+	--folder-divider: rgba(255, 255, 255, 0.07);
+	--folder-sub: #a9a9a9;
+}
+
+/* ── the floating strip under the header: the song playing, the switcher ── */
+.lists-top {
+	position: sticky;
+	top: calc(var(--edge-top) + 4rem);
+	z-index: 199;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	/* (only what is in it takes taps: the gaps let the list be touched) */
+	pointer-events: none;
+}
+.lists-top > * {
+	pointer-events: auto;
+	align-self: stretch;
+}
+/* a veil from the top of the screen to just under the switcher: what goes
+   up under the header and the switcher fades and blurs, more the higher it is */
+.lists-top::before {
+	content: "";
+	position: absolute;
+	z-index: 0;
+	left: 0;
+	right: 0;
+	top: calc(-1 * (var(--edge-top) + 4rem));
+	bottom: -1.25rem;
+	pointer-events: none;
+	background: linear-gradient(to bottom, var(--background-color) 0%, color-mix(in srgb, var(--background-color) 70%, transparent) 55%, transparent 100%);
+	-webkit-backdrop-filter: blur(8px);
+	backdrop-filter: blur(8px);
+	-webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 70%, transparent 100%);
+	mask-image: linear-gradient(to bottom, #000 0%, #000 70%, transparent 100%);
+}
+/* (no veil while the open player is over the lists) */
+.lists-top.music-open::before {
+	display: none;
+}
+
+.folder-switcher {
+	position: relative;
+	z-index: 1;
+	align-self: center;
+	box-sizing: border-box;
+	width: min(26rem, calc(100% - 2 * var(--edge)));
+	height: 3rem;
+	margin-top: 0.75rem;
+	padding: 0.25rem;
+	display: grid;
+	grid-template-columns: repeat(var(--tabs, 3), minmax(0, 1fr));
+	border-radius: 999px;
+	background: var(--folder-glass);
+	border: 1px solid var(--folder-glass-border);
+	box-shadow: var(--folder-glass-shadow);
+	-webkit-backdrop-filter: blur(18px) saturate(170%);
+	backdrop-filter: blur(18px) saturate(170%);
+	transition: opacity 0.3s ease, transform 0.3s ease;
+	user-select: none;
+}
+/* (the open player covers the lists: the switcher steps aside) */
+.lists-top.music-open .folder-switcher {
+	opacity: 0;
+	transform: translateY(-0.5rem);
+	pointer-events: none;
+}
+.folder-blob {
+	position: absolute;
+	top: 0.25rem;
+	bottom: 0.25rem;
+	left: calc(0.25rem + var(--at, 0) * (100% - 0.5rem) / var(--tabs, 3));
+	width: calc((100% - 0.5rem) / var(--tabs, 3));
+	border-radius: 999px;
+	/* plain: no glow (just the color) */
+	background: var(--active-chat-bg-color);
+	/* a little past where it goes, and back: soft */
+	transition:
+		left 0.55s cubic-bezier(0.34, 1.56, 0.64, 1),
+		width 0.55s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.folder-tab {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.4rem;
+	min-width: 0;
+	padding: 0 0.4rem;
+	border: none;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--folder-idle);
+	font: inherit;
+	font-size: 0.85rem;
+	font-weight: 600;
+	cursor: pointer;
+	transition: color 0.3s ease;
+	-webkit-tap-highlight-color: transparent;
+}
+.folder-tab.on {
+	color: #fff;
+}
+.folder-tab:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.folder-tab-label {
+	font-size: inherit;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.folder-badge {
+	flex: none;
+	min-width: 1.15rem;
+	height: 1.15rem;
+	padding: 0 0.3rem;
+	box-sizing: border-box;
+	border-radius: 999px;
+	display: grid;
+	place-items: center;
+	background: var(--active-chat-bg-color);
+	color: #fff;
+	font-size: 0.66rem;
+	font-weight: 600;
+	line-height: 1;
+	animation: folderBadgeIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes folderBadgeIn {
+	from {
+		transform: scale(0.4);
+		opacity: 0;
+	}
+}
+
+/* ── the folders: the one on show, and the one going away over it ── */
+.folders {
+	display: grid;
+}
+.folder-pane {
+	grid-area: 1 / 1;
+	min-width: 0;
+	/* (People grows from its top, where the eye is) */
+	transform-origin: 50% 0;
+}
+/* out of sight, but its layout kept (showing it again is no page to lay out from nothing) */
+.folder-pane.idle {
+	content-visibility: hidden;
+	contain-intrinsic-size: 0 0;
+	pointer-events: none;
+}
+.folder-pane.leaving {
+	pointer-events: none;
+	translate: 0 var(--shift, 0px);
+	z-index: 0;
+}
+/* while one comes or goes: only what the compositor moves (no blur, no
+   glass re-drawn under the cards each frame: their colour is solid anyway) */
+.folder-pane:is(.people-in, .people-out, .list-up, .list-down, .from-right, .from-left, .to-left, .to-right) {
+	will-change: transform, opacity;
+}
+.folder-pane:is(.people-in, .people-out) :is(.active-chat, .contacts-card) {
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+.folder-pane.people-in {
+	animation: folderPeopleIn 0.5s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.folder-pane.people-out {
+	animation: folderPeopleOut 0.38s ease both;
+}
+.folder-pane.list-up {
+	animation: folderListUp 0.5s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.folder-pane.list-down {
+	animation: folderListDown 0.36s ease both;
+}
+.folder-pane.from-right {
+	animation: folderFromRight 0.45s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.folder-pane.from-left {
+	animation: folderFromLeft 0.45s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.folder-pane.to-left {
+	animation: folderToLeft 0.36s ease both;
+}
+.folder-pane.to-right {
+	animation: folderToRight 0.36s ease both;
+}
+@keyframes folderPeopleIn {
+	from {
+		opacity: 0;
+		transform: scale(0.96);
+	}
+}
+@keyframes folderPeopleOut {
+	to {
+		opacity: 0;
+		transform: scale(0.96);
+	}
+}
+@keyframes folderListUp {
+	from {
+		opacity: 0;
+		transform: translateY(2.25rem);
+	}
+}
+@keyframes folderListDown {
+	to {
+		opacity: 0;
+		transform: translateY(2.25rem);
+	}
+}
+@keyframes folderFromRight {
+	from {
+		opacity: 0;
+		transform: translateX(2.5rem);
+	}
+}
+@keyframes folderFromLeft {
+	from {
+		opacity: 0;
+		transform: translateX(-2.5rem);
+	}
+}
+@keyframes folderToLeft {
+	to {
+		opacity: 0;
+		transform: translateX(-2.5rem);
+	}
+}
+@keyframes folderToRight {
+	to {
+		opacity: 0;
+		transform: translateX(2.5rem);
+	}
+}
+
+/* ── Groups and Channels: rows of one glass sheet ── */
+.folder-list {
+	box-sizing: border-box;
+	width: calc(100% - 2 * var(--edge));
+	max-width: 46rem;
+	margin: 1rem auto 1.5rem;
+	border-radius: 1.5rem;
+	border: 1px solid var(--folder-sheet-border);
+	background: var(--folder-row);
+	box-shadow:
+		0 10px 30px rgba(0, 0, 0, 0.08),
+		inset 0 1px 0 rgba(255, 255, 255, 0.6);
+	overflow: hidden;
+	/* (clipped: the swiped row's actions stay inside the sheet) */
+	isolation: isolate;
+}
+.active-chat-wrapper.as-row {
+	border-radius: 0;
+	box-shadow: none;
+}
+.active-chat-wrapper.as-row + .active-chat-wrapper.as-row {
+	border-top: 1px solid var(--folder-divider);
+}
+.active-chat.as-row {
+	height: auto;
+	min-height: 4.6rem;
+	padding: 0.7rem 1rem;
+	gap: 0.8rem;
+	border: none;
+	border-radius: 0;
+	background: var(--folder-row);
+	color: var(--text-main-color);
+	box-shadow: none;
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+.active-chat.as-row::before,
+.active-chat.as-row::after {
+	display: none;
+}
+@media (hover: hover) {
+	.active-chat.as-row:hover {
+		background: var(--folder-row-hover);
+		scale: none;
+	}
+}
+.active-chat.as-row.pinned {
+	background: var(--folder-row);
+}
+.active-chat.as-row .active-chat-profile,
+.active-chat.as-row .active-chat-profile.initial-avatar {
+	width: 3.25rem;
+	height: 3.25rem;
+	font-size: 1.2rem;
+	border: none;
+	box-shadow:
+		inset 0 2px 0 rgba(255, 255, 255, 0.28),
+		inset -3px -4px 8px rgba(0, 0, 0, 0.08);
+}
+.active-chat.as-row .active-chat-profile.channel-avatar {
+	border-radius: 1rem;
+}
+.active-chat.as-row .active-chat-name {
+	color: var(--text-main-color);
+	font-size: 0.98rem;
+}
+.active-chat.as-row .active-chat-name svg,
+.active-chat.as-row .active-chat-mute svg,
+.active-chat.as-row .active-chat-status svg {
+	color: var(--chat-time);
+}
+.chat-row-kind {
+	display: inline-flex;
+	flex: none;
+}
+.active-chat.as-row .chat-row-kind svg {
+	width: 0.9rem;
+	height: 0.9rem;
+}
+.active-chat.as-row .active-chat-last-message {
+	color: var(--folder-sub);
+	font-size: 0.84rem;
+}
+.chat-row-sender {
+	font-size: inherit;
+	font-weight: 600;
+	color: var(--sender);
+	color: color-mix(in srgb, var(--sender) 68%, var(--text-main-color));
+}
+.active-chat.as-row .active-chat-message-time {
+	color: var(--chat-time);
+	font-size: 0.72rem;
+}
+.active-chat.as-row:not(.muted):has(.opacity-1) .active-chat-message-time {
+	color: var(--accent);
+}
+.active-chat.as-row .active-chat-unread-messages {
+	height: 1.35rem;
+	min-width: 1.35rem;
+	padding: 0 0.4rem;
+	box-sizing: border-box;
+	border-radius: 999px;
+	/* flat: just the color */
+	background: var(--active-chat-bg-color);
+	box-shadow: none;
+}
+.active-chat.as-row .active-chat-unread-messages p {
+	color: #fff;
+	font-size: 0.72rem;
+	font-weight: 600;
+}
+.active-chat.as-row.muted .active-chat-unread-messages {
+	background: var(--chat-time);
+	box-shadow: none;
+}
+/* its actions, revealed by a swipe: square, the row's height */
+.active-chat-wrapper.as-row .card-action-btn {
+	height: 100%;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.folder-empty {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.75rem;
+	padding: 2.5rem 1rem;
+	color: var(--folder-sub);
+	font-size: 0.9rem;
+}
+.folder-empty p {
+	margin: 0;
+	font-size: inherit;
+}
+.folder-empty-btn {
+	padding: 0.55rem 1.3rem;
+	border: none;
+	border-radius: 999px;
+	background: var(--active-chat-bg-color);
+	color: #fff;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.folder-pane,
+	.folder-blob,
+	.folder-badge {
+		animation: none !important;
+		transition: none !important;
+	}
+}
+
+/* (a browser without content-visibility: hidden, plainly) */
+@supports not (content-visibility: hidden) {
+	.folder-pane.idle {
+		display: none;
+	}
+}

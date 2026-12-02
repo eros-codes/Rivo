@@ -2,7 +2,7 @@
 // an @name), its posts are the channel's (signed when it says so) with a view
 // count, its subscribers only read (and mute), found by search or /@name.
 import { expect } from "@playwright/test";
-import { connect, open, openChat, people, send, test, uniq } from "./support/app.ts";
+import { connect, open, openChat, people, send, showFolder, test, uniq } from "./support/app.ts";
 import type { TestUser } from "../support/client.ts";
 
 const SHOTS = process.env.SHOTS_DIR;
@@ -34,6 +34,8 @@ test("a channel: made from the menu, posts reach subscribers who only read, foun
 	await send(A.page, "first post");
 
 	// Ben: the post as the channel's (no name before it), no message box: Mute
+	// (in his Channels folder: its tab is there now that he is in one)
+	await showFolder(B.page, "channels");
 	await expect(B.page.locator(".active-chat", { hasText: "Daily News" })).toContainText("first post");
 	await expect(B.page.locator(".active-chat", { hasText: "Daily News" })).not.toContainText("Ann:");
 	await openChat(B.page, "Daily News");

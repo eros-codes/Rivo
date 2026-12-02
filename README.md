@@ -15,7 +15,7 @@ npm start                      # http://localhost:3000
 ```
 
 For development: `npm run dev` (continuous client build + server restarts). Test data:
-`npm run db:seed` (16 people with their chats; `-- --wipe` deletes everything first).
+`npm run db:seed` (16 people with their chats, 6 groups and 3 channels; sign in as `arvin` / `rivo1234`; `-- --wipe` deletes everything first).
 
 ## Tests and checks
 
@@ -29,7 +29,7 @@ npm run loadtest                   # many people chatting at once, measured (not
 ```
 
 The tests are TypeScript too and are checked against the same `shared/` contract (unit 68,
-api 103, browser 60). They also run on every push to GitHub, in GitHub Actions
+api 103, browser 61). They also run on every push to GitHub, in GitHub Actions
 (`.github/workflows/ci.yml`), where the browser tests run in Firefox and WebKit (Safari) as well.
 
 ## Operations

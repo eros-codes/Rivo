@@ -125,8 +125,33 @@ export async function open(browser: Browser, api: TestUser, options: BrowserCont
 }
 
 export async function openChat(page: Page, name: string): Promise<void> {
-	await page.locator(".active-chat, #main-content .contacts-card", { hasText: name }).first().click();
+	await (await chatInList(page, name)).click();
 	await page.locator(".chat-header").waitFor();
+}
+
+/**
+ * A chat in the lists, in whichever folder it is (People, Groups, Channels):
+ * the folders are tapped through until it shows.
+ */
+export async function chatInList(page: Page, name: string | RegExp): Promise<Locator> {
+	const target = page.locator(".folder-pane:not(.leaving) .active-chat, #main-content .contacts-card", { hasText: name }).first();
+	await expect(async () => {
+		if (await target.isVisible()) return;
+		for (const f of ["groups", "channels", "people"]) {
+			const tab = page.locator(`.folder-tab[data-folder="${f}"]`);
+			if (!(await tab.count())) continue;
+			await tab.click();
+			if (await target.isVisible({ timeout: 300 }).catch(() => false)) return;
+		}
+		throw new Error(`${name} is in no folder`);
+	}).toPass({ timeout: 10_000 });
+	return target;
+}
+
+/** Shows a folder of the lists (People, Groups, Channels). */
+export async function showFolder(page: Page, folder: "people" | "groups" | "channels"): Promise<void> {
+	await page.locator(`.folder-tab[data-folder="${folder}"]`).click();
+	await expect(page.locator(`.folder-pane:not(.leaving)[data-folder="${folder}"]`)).toBeVisible();
 }
 
 const literal = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);

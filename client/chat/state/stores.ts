@@ -3,7 +3,7 @@
 // re-render the messages.
 import { createStore } from "../../shared/lib/store";
 import type { ContactRow, Me } from "../../shared/api/types";
-import type { ComposerAction, ConvCache, ForwardSource, InAppNotice, Pending, SendMode, Toast } from "./types";
+import type { ComposerAction, ConvCache, Folder, ForwardSource, InAppNotice, Pending, SendMode, Toast } from "./types";
 
 export const session = createStore<{ me: Me | null }>({ me: null });
 
@@ -54,6 +54,8 @@ export interface UiState {
 	joining: string | null;
 	/** "seen by" of one's own message in a group */
 	seenBy: number | null;
+	/** the lists' folder on show (the app opens on People) */
+	folder: Folder;
 }
 
 export const ui = createStore<UiState>({
@@ -69,6 +71,7 @@ export const ui = createStore<UiState>({
 	menu: null,
 	joining: null,
 	seenBy: null,
+	folder: "people",
 });
 
 export interface ComposerState {

@@ -1,6 +1,7 @@
 // One message bubble: quote, forwarded label, text with links, time and
 // status, reactions, time capsule lock, and the touch gestures on it
 // (hold for the menu, swipe right to reply).
+import { senderColor } from "../../state/groupModel";
 import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { useClickSuppressor } from "../../../shared/lib/hooks";
 import type { Reaction } from "../../../shared/api/types";
@@ -248,9 +249,6 @@ function compactCount(n: number): string {
 	return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
-// A group's people each have their own color for their name on messages.
-const SENDER_COLORS = ["#e17076", "#7bc862", "#e5a64e", "#65aadd", "#a695e7", "#ee7aae", "#6ec9cb", "#faa774"];
-const senderColor = (id: number): string => SENDER_COLORS[Math.abs(id) % SENDER_COLORS.length]!;
 
 export const MessageBubble = memo(function MessageBubble({
 	data,

@@ -349,6 +349,12 @@ export const Icons = {
 		24,
 		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h11M4 12h11M4 18h7m6-3.5v-9l4 2.5" />,
 	),
+	/** a channel: a megaphone */
+	Channel: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10v4h3l6 5V5l-6 5zm13-1a4 4 0 0 1 0 6m3-8.5a8 8 0 0 1 0 11" />,
+	),
 	/** a handle to drag by */
 	Grip: make(
 		"0 0 24 24",

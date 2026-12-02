@@ -1859,13 +1859,10 @@ button.onetime-cover:active .onetime-eye {
 	border-radius: 1rem 1rem 0 0;
 }
 /* (the wrapper is only for placing it: the bar sticks under the lists' header as they scroll) */
-.lists-music {
-	display: contents;
-}
-.lists-music .music-bar {
-	position: sticky;
-	top: calc(var(--edge-top) + 4rem);
-	z-index: 199;
+/* (on the lists, the song playing sits in the floating strip under the header: folders.css) */
+.lists-top > .music-bar {
+	position: relative;
+	z-index: 2;
 }
 
 

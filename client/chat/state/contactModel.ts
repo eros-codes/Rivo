@@ -5,7 +5,7 @@ import { timeAgo } from "../../shared/lib/time";
 import { contacts } from "./stores";
 import { parseService, serviceText } from "./groupModel";
 import { plainText } from "../../../shared/format.ts";
-import type { Pending, Section } from "./types";
+import type { Folder, Pending, Section } from "./types";
 
 export const SAVED_NAME = "Saved Messages";
 export const DELETED_NAME = "Deleted account";
@@ -18,6 +18,9 @@ export function isDeletedAccount(row: ContactRow): boolean {
 export const isGroup = (row: ContactRow | null | undefined): boolean => row?.type === "group" || row?.type === "channel";
 /** A channel's row: only its admins post; its posts are the channel's. */
 export const isChannel = (row: ContactRow | null | undefined): boolean => row?.type === "channel";
+
+/** The folder a chat is listed in: a group's, a channel's, or People (people, Saved Messages). */
+export const folderOf = (row: ContactRow | null | undefined): Folder => (row?.type === "group" ? "groups" : row?.type === "channel" ? "channels" : "people");
 
 /** The picture a chat shows: the group's photo, or the person's. */
 export function rowPicture(row: ContactRow | null | undefined): string | undefined {

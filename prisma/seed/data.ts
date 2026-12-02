@@ -590,3 +590,336 @@ export const side: readonly Side[] = [
 		],
 	},
 ];
+
+// ─── Groups and channels ───────────────────────────────────────────────────
+// A group's conversation is a list of:
+//   day(n, "HH:MM") / ago("3h")       as above
+//   ["sara_k", "text", opts?]         a message from that member
+//   { add: ["negar"], by: "sara_k" }  someone added people
+//   { join: "elnaz" }                 someone joined with the invite link
+//   { leave: "hamed_r" }              someone left
+//   { title: "New name", by: "x" }    renamed
+// It starts with "X created the group" by its owner (a channel: no line).
+// opts as above, plus:
+//   reacts: ["❤️", "😂"]              reactions, each by another member
+// A channel's posts are its admins'. Views: who of its subscribers read them.
+
+export interface GroupOpts extends Opts {
+	reacts?: readonly string[];
+}
+export type GroupLine = readonly [Username, string, GroupOpts?];
+export type GroupEvent = { add: readonly Username[]; by: Username } | { join: Username } | { leave: Username } | { title: string; by: Username };
+export type GroupEntry = GroupLine | GroupEvent | Marker;
+
+export interface Group {
+	type: "group" | "channel";
+	title: string;
+	about?: string;
+	/** a public @name (channels) */
+	username?: string;
+	owner: Username;
+	admins?: readonly Username[];
+	/** in it from the start (besides its owner and admins) */
+	members: readonly Username[];
+	/** when it was made */
+	created: Marker;
+	/** a channel: posts show their admin's name */
+	signed?: true;
+	/** how the main user keeps it */
+	keeping?: Keeping;
+	/** how many of the last messages (none of them his) the main user has not read */
+	unread?: number;
+	messages: readonly GroupEntry[];
+}
+
+export const groups: readonly Group[] = [
+	{
+		type: "group",
+		title: "کوه‌نوردی جمعه‌ها ⛰️",
+		about: "هر جمعه صبح یه مسیر. هر کی پایه‌ست بگه.",
+		owner: "sara_k",
+		members: ["arvin", "niloo", "amir_h", "maryam_r"],
+		created: day(30, "10:00"),
+		keeping: { pinned: 2 },
+		unread: 4,
+		messages: [
+			day(30, "10:01"),
+			["sara_k", "سلام به همه 👋 این گروه رو زدم که برنامه‌ی کوه رو اینجا هماهنگ کنیم"],
+			["niloo", "ایول 😍"],
+			["amir_h", "من هستم، فقط ساعت ۶ صبح نه 😅"],
+			["sara_k", "😂 قول نمیدم", { reply: -1 }],
+
+			day(5, "21:30"),
+			["sara_k", "جمعه دربند؟ مسیر آبشار دوقلو. کی هست؟"],
+			["niloo", "من هستم 🙋‍♀️"],
+			["arvin", "منم هستم"],
+			["amir_h", "هستم، این بار با کفش کوه 😂", { reacts: ["😂", "😂"] }],
+			["maryam_r", "من این هفته نمی‌تونم، امتحان دارم 😔"],
+			["sara_k", "موفق باشی مریم 🌷", { reply: -1 }],
+			["sara_k", "قرار: جمعه ساعت ۷ صبح، میدون تجریش، جلوی ورودی مترو 📍", { pin: true, gap: 12 }],
+			["arvin", "👍"],
+
+			day(3, "08:40"),
+			["niloo", "من رسیدم، کجایید؟"],
+			["sara_k", "دو دقیقه دیگه می‌رسم"],
+			["arvin", "منم تو متروام، ایستگاه بعدی"],
+			["amir_h", "خواب موندم 🤦‍♂️ ده دقیقه دیگه می‌رسم", { gap: 6 }],
+
+			day(3, "17:20"),
+			["sara_k", "مرسی از همه، خیلی خوش گذشت 🥹"],
+			["niloo", "اون آبشار واقعاً قشنگ بود"],
+			["amir_h", "عکسا رو شب می‌فرستم، دارم ادیتشون می‌کنم 📸"],
+			["arvin", "فلاسک چای قبل از رسیدن به بالا تموم شد 😅"],
+			["sara_k", "تقصیر نیلو بود، سه لیوان خورد 😂", { reply: -1, reacts: ["😂"] }],
+
+			ago("2h"),
+			["sara_k", "جمعه‌ی بعد توچال؟ مسیر شیرپلا"],
+			["niloo", "پایه‌م 🙌"],
+			["amir_h", "منم هستم"],
+			["sara_k", "@arvin تو چی؟ 👀"],
+		],
+	},
+	{
+		type: "group",
+		title: "سفر یزد 🏜️",
+		owner: "niloo",
+		members: ["arvin", "sara_k", "amir_h"],
+		created: day(16, "19:30"),
+		messages: [
+			day(16, "19:31"),
+			["niloo", "گروه سفر یزد! همه‌ی هماهنگیا اینجا 🎒"],
+			["sara_k", "😍😍"],
+			["niloo", "تاریخ: پنجشنبه ۸ آبان تا یکشنبه ۱۱ آبان. رفت و برگشت با قطار", { pin: true }],
+			["amir_h", "اقامتگاه رو گرفتی؟"],
+			["niloo", "آره، یه خونه‌ی سنتی تو محله‌ی فهادان، حیاط و حوض داره"],
+
+			day(4, "17:15"),
+			["niloo", "بلیطا اومد 🎫 نفری یک میلیون و هشتصد، رفت و برگشت"],
+			["arvin", "فرستادم ✅"],
+			["sara_k", "منم فرستادم"],
+			["amir_h", "منم امشب می‌فرستم 🙏"],
+			["niloo", "امیر یادت نره 😒", { gap: 600 }],
+
+			ago("3h"),
+			[
+				"niloo",
+				"لیست وسایل:\n- کاپشن (شب کویر خیلی سرده)\n- کفش راحت\n- کرم ضدآفتاب و عینک\n- پاوربانک\n- چراغ‌قوه\n- دوربین و سه‌پایه (امیر)\n- فلاسک چای (آروین ☕)",
+				{ edited: true, pin: true },
+			],
+			["arvin", "چراغ‌قوه هم اضافه کن، شب کویر خیلی تاریکه", { reply: -1 }],
+			["niloo", "اضافه کردم 👌"],
+			["amir_h", "سه‌پایه رو میارم 📷", { reacts: ["👍"] }],
+		],
+	},
+	{
+		type: "group",
+		title: "Rivo Beta Testers 🧪",
+		about: "Find a bug in Rivo? Tell us here. Every report helps 🙏",
+		owner: "arvin",
+		admins: ["sara_k"],
+		members: ["reza_m", "dani_dev", "negar", "hamed_r"],
+		created: day(14, "12:00"),
+		keeping: { pinned: 3 },
+		unread: 2,
+		messages: [
+			day(14, "12:01"),
+			["arvin", "Hey everyone 👋 Thanks for testing Rivo! Post anything weird you see here: bugs, ideas, things that confuse you."],
+			["dani_dev", "Excited to try it 🚀"],
+			["reza_m", "سلام 👋 از امروز تستش می‌کنم"],
+			["arvin", "How to report: what you did, what you expected, what happened, and which phone/browser.", { pin: true }],
+
+			day(12, "23:10"),
+			["negar", "سلام، وقتی گوشی رو قفل می‌کنم و برمی‌گردم، پیامای جدید تا رفرش نکنم نمیان"],
+			["arvin", "مرسی نگار! کدوم گوشی؟", { reply: -1 }],
+			["negar", "آیفون ۱۳، سافاری"],
+			["arvin", "پیدا کردم، وصل شدن دوباره‌ی سوکت بعد از قفل گوشی بود. درست شد ✅", { gap: 300, reacts: ["🔥", "👏"] }],
+			{ add: ["sina", "elnaz"], by: "sara_k" },
+			["sina", "سلام بچه‌ها 👋"],
+
+			day(9, "16:45"),
+			["dani_dev", "Dark mode: the double ticks are almost invisible in sunlight"],
+			["sara_k", "Yes! I told Arvin the same thing 😅", { reply: -1 }],
+			["arvin", "Fixed in tonight's build: more contrast for the ticks"],
+			{ leave: "hamed_r" },
+
+			day(2, "20:00"),
+			["arvin", "New build is up: groups and channels 🎉 Please try making a group, adding people, and the invite link."],
+			["reza_m", "تست کردم، لینک دعوت عالی کار می‌کنه 👌"],
+			["elnaz", "یه سوال، ادمین می‌تونه پیام بقیه رو پاک کنه؟"],
+			["arvin", "آره، اگه دسترسیش رو داشته باشه", { reply: -1 }],
+
+			ago("45m"),
+			["dani_dev", "Found one: if you rename a group while someone is typing, their typing indicator sticks"],
+			["sina", "منم دیدمش 👀", { reply: -1 }],
+		],
+	},
+	{
+		type: "group",
+		title: "پایگاه داده - گروه ۲",
+		about: "گروه درس پایگاه داده. جزوه، تمرین، تاریخ امتحان.",
+		owner: "elnaz",
+		admins: ["negar"],
+		members: ["arvin", "mohammad_j", "maryam_r"],
+		created: day(28, "09:00"),
+		keeping: { muted: true },
+		unread: 9,
+		messages: [
+			day(28, "09:01"),
+			["elnaz", "سلام به همه، گروه درس پایگاه داده‌ست. لطفاً فقط درباره‌ی درس 🙏"],
+			{ join: "sina" },
+			{ join: "paria" },
+			["negar", "تمرین سری اول تا شنبه‌ست", { pin: true }],
+
+			day(10, "18:00"),
+			["paria", "کسی جواب سوال ۳ تمرین دوم رو داره؟ نرمال‌سازی رو نمی‌فهمم"],
+			["arvin", "سوال ۳ رو باید تا BCNF ببری. اول وابستگی‌های تابعی رو پیدا کن، بعد هر جا سمت چپ کلید نبود جدولو بشکن", { gap: 20 }],
+			["paria", "آهان مرسی 🙏", { reply: -1 }],
+			{ title: "پایگاه داده - گروه ۲ (۱۴۰۴)", by: "elnaz" },
+
+			day(1, "10:00"),
+			["negar", "استاد گفت امتحان میان‌ترم هفته‌ی بعد سه‌شنبه‌ست 😱"],
+			["sina", "جدی؟؟"],
+			["paria", "تا کجا؟"],
+			["negar", "تا آخر نرمال‌سازی", { reply: -1 }],
+			["elnaz", "جزوه‌ی جلسه‌ی پنجم و ششم رو کسی داره؟"],
+			["negar", "آروین داره، من ازش کپی گرفتم"],
+			["sina", "@arvin میشه عکسشو بفرستی؟ 🙏"],
+
+			ago("25m"),
+			["elnaz", "یه جلسه‌ی رفع اشکال بذاریم قبل امتحان؟"],
+			["paria", "دوشنبه عصر خوبه؟"],
+		],
+	},
+	{
+		type: "group",
+		title: "خانواده 💛",
+		owner: "fateme_n",
+		members: ["arvin", "paria"],
+		created: day(60, "20:00"),
+		keeping: { pinned: 4 },
+		unread: 1,
+		messages: [
+			day(60, "20:01"),
+			["fateme_n", "اینم گروه خانواده 😊"],
+
+			day(6, "13:30"),
+			["fateme_n", "جمعه ناهار همه خونه‌ی ما، قورمه‌سبزی 🍲"],
+			["paria", "جاااان 😍"],
+			["arvin", "حتماً میام ❤️", { reacts: ["❤️"] }],
+
+			day(2, "21:00"),
+			["paria", "آروین فردا منو تا دانشگاه می‌رسونی؟"],
+			["arvin", "ساعت چند؟"],
+			["paria", "۸ 🙏"],
+			["arvin", "باشه، ۷:۴۵ دم در باش", { reply: -1 }],
+
+			ago("50m"),
+			["fateme_n", "یادتون نره فردا تولد مادربزرگه 🎂 همه زنگ بزنید"],
+		],
+	},
+	{
+		type: "group",
+		title: "Backend Devs Tehran",
+		about: "Node, Go, databases, and coffee ☕",
+		owner: "reza_m",
+		members: ["arvin", "dani_dev", "hamed_r"],
+		created: day(40, "15:00"),
+		keeping: { archived: true },
+		messages: [
+			day(40, "15:01"),
+			["reza_m", "A small group for backend people. Meetups, questions, war stories."],
+			["hamed_r", "👋"],
+
+			day(8, "11:00"),
+			["dani_dev", "Anyone used Prisma 7 with the new driver adapters?"],
+			["arvin", "Yes, on Rivo. Faster cold starts, and no more binary engine to ship", { reply: -1 }],
+			["reza_m", "Postgres or MySQL?"],
+			["arvin", "Postgres"],
+
+			day(2, "18:10"),
+			["reza_m", "Meetup Thursday 6pm, the café near Valiasr ☕"],
+			["dani_dev", "I'll be there"],
+		],
+	},
+	{
+		type: "channel",
+		title: "Rivo Updates",
+		about: "What's new in Rivo, as it ships 🚀",
+		username: "rivo_updates",
+		owner: "arvin",
+		members: ["sara_k", "reza_m", "dani_dev", "negar", "niloo", "amir_h", "sina", "elnaz", "paria", "maryam_r"],
+		created: day(21, "10:00"),
+		messages: [
+			day(21, "10:05"),
+			["arvin", "Welcome to Rivo Updates 👋 New features and fixes show up here first.", { reacts: ["🔥", "❤️", "👍"] }],
+
+			day(13, "19:00"),
+			["arvin", "New: time capsules ⏳ Write a message that opens later — a birthday, a reminder, a surprise.", { reacts: ["😍", "🔥"] }],
+
+			day(7, "20:30"),
+			["arvin", "New: photos, voice messages and files 📎 Albums too: pick several photos and they arrive together.", { reacts: ["🔥", "🔥", "👏"] }],
+
+			day(2, "20:00"),
+			["arvin", "New: groups and channels 🎉 Make a group from the + menu, share its invite link, or start a channel like this one."],
+
+			ago("4h"),
+			["arvin", "Smart shuffle 🎧 Music in a chat now learns what you love: the songs you finish come back more, the ones you skip wait, and it tells you why it picked each one.", { reacts: ["😍", "🎧"] }],
+		],
+	},
+	{
+		type: "channel",
+		title: "ایده‌های طراحی 🎨",
+		about: "هر روز یه نکته‌ی کوچیک طراحی رابط کاربری",
+		owner: "sara_k",
+		admins: ["niloo"],
+		members: ["arvin", "negar", "paria", "elnaz"],
+		created: day(25, "09:00"),
+		signed: true,
+		unread: 2,
+		messages: [
+			day(25, "09:05"),
+			["sara_k", "سلام 🌸 اینجا هر روز یه نکته‌ی کوتاه از طراحی رابط کاربری می‌ذارم."],
+
+			day(9, "10:00"),
+			["sara_k", "نکته: فاصله بین المان‌ها رو از یه مقیاس ثابت انتخاب کن (۴، ۸، ۱۲، ۱۶...). چشم نظم رو حس می‌کنه حتی اگه نتونه توضیحش بده.", { reacts: ["👌", "❤️"] }],
+
+			day(4, "10:00"),
+			["niloo", "نکته: یه رنگ تأکیدی کافیه. وقتی همه چیز رنگیه، هیچ چیز مهم نیست.", { reacts: ["💯"] }],
+
+			day(1, "10:00"),
+			["sara_k", "نکته: متن خاکستری روی پس‌زمینه‌ی سفید رو همیشه با یه ابزار کنتراست چک کن. ۴.۵ به ۱ حداقله."],
+
+			ago("1h"),
+			["sara_k", "نکته: انیمیشن‌ها باید کوتاه باشن، ۲۰۰ تا ۳۰۰ میلی‌ثانیه. آهسته‌تر از اون، اپ سنگین به نظر می‌رسه."],
+		],
+	},
+	{
+		type: "channel",
+		title: "تک‌نیوز فارسی",
+		about: "خبرهای کوتاه دنیای تکنولوژی، هر روز",
+		username: "technews_fa",
+		owner: "hamed_r",
+		members: ["arvin", "reza_m", "dani_dev", "amir_h", "sina", "kian"],
+		created: day(50, "08:00"),
+		keeping: { muted: true },
+		unread: 3,
+		messages: [
+			day(50, "08:00"),
+			["hamed_r", "سلام! اینجا خبرهای کوتاه تکنولوژی رو می‌ذاریم 📰"],
+
+			day(6, "09:00"),
+			["hamed_r", "نسخه‌ی جدید TypeScript منتشر شد، با سرعت بیشتر در بررسی نوع‌ها در پروژه‌های بزرگ."],
+
+			day(3, "09:00"),
+			["hamed_r", "PostgreSQL 18 با ورودی/خروجی ناهمگام (async I/O) منتشر شد؛ خوندن از دیسک تو خیلی از کوئری‌ها سریع‌تر شده."],
+
+			day(1, "09:00"),
+			["hamed_r", "گوگل از یه مدل جدید برای ترجمه‌ی هم‌زمان گفتار رونمایی کرد."],
+
+			ago("6h"),
+			["hamed_r", "یه آسیب‌پذیری مهم در یه کتابخونه‌ی پرکاربرد npm پیدا شده. وابستگی‌هاتون رو به‌روز کنید 🔐"],
+			ago("30m"),
+			["hamed_r", "اپل تاریخ رویداد بعدی خودش رو اعلام کرد 🍏"],
+		],
+	},
+];

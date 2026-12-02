@@ -11,7 +11,7 @@ import { config } from "../../server/config.ts";
 import prisma from "../../server/prisma.ts";
 import { encryptMessage, generateDEK, initKeyStore, sealText, wrapDEK } from "../../server/utils/encryption.ts";
 import { emailKey } from "../../server/utils/userLookup.ts";
-import { MAIN, PASSWORD, chats, friends, mainList, people, saved, side, type Entry, type Keeping, type Line, type Opts } from "./data.ts";
+import { MAIN, PASSWORD, chats, friends, groups, mainList, people, saved, side, type Entry, type Group, type GroupEntry, type GroupLine, type GroupOpts, type Keeping, type Line, type Marker, type Opts } from "./data.ts";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const AVATAR_SOURCE = path.join(ROOT, "prisma", "seed", "avatars");
@@ -198,6 +198,8 @@ export interface Summary {
 	users: number;
 	contacts: number;
 	conversations: number;
+	groups: number;
+	channels: number;
 	messages: number;
 	photos: { added: string[]; missing: string[] };
 	sharpMissing: boolean;
@@ -395,6 +397,10 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 			await prisma.conversationMember.updateMany({ where: { conversationId: convId, userId: reader }, data: { lastReadId: upTo, lastReadAt: now, readChangedAt: now } });
 		}
 	}
+	// ── groups and channels
+	const groupSummary = await seedGroups({ now, random, idOf, nameOf, mainId, lastHeard });
+	messageCount += groupSummary.messages;
+
 	// nobody was last seen before their own last message
 	for (const [uid, at] of lastHeard) {
 		if (uid === mainId) continue;
@@ -430,10 +436,231 @@ export async function seed({ now = new Date() }: { now?: Date } = {}): Promise<S
 		users: people.length,
 		contacts: contactRows,
 		conversations: pairConv.size,
+		groups: groupSummary.groups,
+		channels: groupSummary.channels,
 		messages: messageCount,
 		photos,
 		sharpMissing: !sharp,
 	};
+}
+
+// ─── Groups and channels ───────────────────────────────────────────────────
+
+const isGroupLine = (e: GroupEntry): e is GroupLine => Array.isArray(e);
+const isMarker = (e: GroupEntry): e is Marker => !Array.isArray(e) && ("day" in e || "ago" in e);
+const startOf = (m: Marker, now: Date): Date => ("ago" in m ? new Date(now.getTime() - span(m.ago)) : dayAt(now, m.day, m.at));
+
+interface GroupTimed {
+	/** null: a line about the group itself */
+	from: number;
+	text: string;
+	kind: "text" | "service";
+	at: Date;
+	opts: GroupOpts;
+}
+
+/**
+ * Writes the groups and channels of data.ts the way the server would have:
+ * its people and their roles (who joined, was added or left, and when), a
+ * line for each of those, messages with their sender, the main user's
+ * unread, and who saw what (his messages' "seen by"; a channel's views).
+ */
+async function seedGroups(ctx: {
+	now: Date;
+	random: () => number;
+	idOf: (u: string) => number;
+	nameOf: Map<number, string>;
+	mainId: number;
+	lastHeard: Map<number, Date>;
+}): Promise<{ groups: number; channels: number; messages: number }> {
+	const { now, random, idOf, nameOf, mainId, lastHeard } = ctx;
+	const ALL_RIGHTS = ["info", "messages", "members", "pin", "admins", "post"];
+	let messages = 0;
+	for (const g of groups) {
+		const label = `${g.type} «${g.title}»`;
+		const channel = g.type === "channel";
+		const createdAt = startOf(g.created, now);
+		if (createdAt >= now) throw new Error(`${label}: made in the future`);
+		const admins = new Set<string>(g.admins ?? []);
+		const first = [g.owner, ...(g.admins ?? []), ...g.members];
+		if (new Set(first).size !== first.length) throw new Error(`${label}: someone is in it twice`);
+
+		// ── the timeline: who is in it at each moment, and what was said
+		const inIt = new Set<string>(first);
+		const joinedAt = new Map<string, Date>(first.map((u) => [u, createdAt]));
+		const leftAt = new Map<string, Date>();
+		const out: GroupTimed[] = [];
+		if (!channel) out.push({ from: idOf(g.owner), text: JSON.stringify({ e: "created", title: g.title }), kind: "service", at: createdAt, opts: {} });
+		let title = g.title;
+		let t = createdAt;
+		const need = (u: string, what: string) => {
+			if (!inIt.has(u)) throw new Error(`${label}: ${u} ${what}, but is not in it then`);
+		};
+		for (const e of g.messages) {
+			if (isMarker(e)) {
+				const start = startOf(e, now);
+				t = start <= t ? new Date(t.getTime() + MINUTE) : start;
+				continue;
+			}
+			t = new Date(t.getTime() + (isGroupLine(e) && e[2]?.gap !== undefined ? e[2].gap : 0.4 + random() * 3) * MINUTE);
+			if (isGroupLine(e)) {
+				const [who, text, opts = {}] = e;
+				need(who, "writes");
+				if (channel && who !== g.owner && !admins.has(who)) throw new Error(`${label}: ${who} posts, but only its admins may`);
+				if (typeof text !== "string" || !text.trim() || text.length > MAX_LEN) throw new Error(`${label}: message ${out.length + 1} is empty or longer than ${MAX_LEN}`);
+				if (opts.reply !== undefined && !out.filter((m) => m.kind === "text")[out.filter((m) => m.kind === "text").length + opts.reply]) {
+					throw new Error(`${label}: message ${out.length + 1} replies to a message that is not there (${opts.reply})`);
+				}
+				if (opts.once || opts.capsule) throw new Error(`${label}: no one-time messages or capsules in the seed's groups`);
+				out.push({ from: idOf(who), text: text.trim(), kind: "text", at: t, opts });
+			} else if ("add" in e) {
+				need(e.by, "adds people");
+				for (const u of e.add) {
+					if (inIt.has(u)) throw new Error(`${label}: ${u} is added, but is in it already`);
+					inIt.add(u);
+					joinedAt.set(u, t);
+					leftAt.delete(u);
+				}
+				out.push({ from: idOf(e.by), text: JSON.stringify({ e: "added", users: e.add.map((u) => ({ id: idOf(u), name: nameOf.get(idOf(u)) ?? u })) }), kind: "service", at: t, opts: {} });
+			} else if ("join" in e) {
+				if (inIt.has(e.join)) throw new Error(`${label}: ${e.join} joins, but is in it already`);
+				inIt.add(e.join);
+				joinedAt.set(e.join, t);
+				out.push({ from: idOf(e.join), text: JSON.stringify({ e: "joined" }), kind: "service", at: t, opts: {} });
+			} else if ("leave" in e) {
+				need(e.leave, "leaves");
+				if (e.leave === g.owner) throw new Error(`${label}: its owner does not leave`);
+				inIt.delete(e.leave);
+				leftAt.set(e.leave, t);
+				out.push({ from: idOf(e.leave), text: JSON.stringify({ e: "left" }), kind: "service", at: t, opts: {} });
+			} else {
+				need(e.by, "renames it");
+				title = e.title;
+				out.push({ from: idOf(e.by), text: JSON.stringify({ e: "title", title: e.title }), kind: "service", at: t, opts: {} });
+			}
+		}
+		// everything already happened
+		const last = out[out.length - 1];
+		const over = last ? last.at.getTime() - (now.getTime() - MINUTE) : 0;
+		if (over > 0) for (const m of out) m.at = new Date(m.at.getTime() - over);
+		if (!joinedAt.has(MAIN) && !inIt.has(MAIN)) throw new Error(`${label}: the main user is not in it`);
+
+		// ── the group and its people
+		const conv = await prisma.conversation.create({
+			data: {
+				type: g.type,
+				title,
+				about: g.about ?? null,
+				username: g.username ?? null,
+				createdById: idOf(g.owner),
+				inviteToken: crypto.randomBytes(16).toString("base64url"),
+				membersCanAdd: !channel,
+				signMessages: !!g.signed,
+				createdAt: out[0]?.at && !channel ? out[0].at : createdAt,
+			},
+			select: { id: true },
+		});
+		const everyone = [...joinedAt.keys()];
+		for (const u of everyone) {
+			const role = u === g.owner ? "owner" : admins.has(u) ? "admin" : channel ? "subscriber" : "member";
+			const how: Keeping = u === MAIN ? (g.keeping ?? {}) : {};
+			await prisma.conversationMember.create({
+				data: {
+					conversationId: conv.id,
+					userId: idOf(u),
+					role,
+					rights: role === "admin" ? (channel ? ["post", "messages", "pin"] : ALL_RIGHTS.filter((r) => r !== "admins")) : [],
+					joinedAt: joinedAt.get(u)!,
+					leftAt: leftAt.get(u) ?? null,
+					isPinned: how.pinned !== undefined,
+					pinOrder: how.pinned ?? null,
+					isMuted: !!how.muted,
+					isArchived: !!how.archived,
+				},
+			});
+		}
+
+		// ── the messages
+		const stored: { id: number; m: GroupTimed }[] = [];
+		const texts: { id: number; m: GroupTimed }[] = [];
+		for (const m of out) {
+			const { dek, columns } = encrypt(m.text);
+			let reply = {};
+			if (m.opts.reply) {
+				const target = texts[texts.length + m.opts.reply]!;
+				reply = { replyToId: target.id, replyToName: nameOf.get(target.m.from) ?? null, replyToText: sealText(target.m.text, dek) };
+			}
+			const row = await prisma.message.create({
+				data: {
+					conversationId: conv.id,
+					senderId: m.from,
+					...columns,
+					kind: m.kind,
+					isEdited: !!m.opts.edited,
+					isPinned: !!m.opts.pin,
+					signature: channel && g.signed && m.kind === "text" ? (nameOf.get(m.from) ?? null) : null,
+					...reply,
+					createdAt: m.at,
+					updatedAt: m.opts.edited ? new Date(m.at.getTime() + 2 * MINUTE) : m.at,
+				},
+				select: { id: true },
+			});
+			stored.push({ id: row.id, m });
+			if (m.kind === "text") texts.push({ id: row.id, m });
+			const heard = lastHeard.get(m.from);
+			if (!heard || heard < m.at) lastHeard.set(m.from, m.at);
+			messages++;
+		}
+		const lastAt = stored[stored.length - 1]?.m.at;
+		if (lastAt) await prisma.conversation.update({ where: { id: conv.id }, data: { lastMessageAt: lastAt } });
+
+		// ── reactions: each by someone else who was in it then
+		for (const { id, m } of texts) {
+			const pool = everyone.filter((u) => idOf(u) !== m.from && joinedAt.get(u)! <= m.at && !(leftAt.get(u) && leftAt.get(u)! < m.at));
+			for (const emoji of m.opts.reacts ?? []) {
+				const u = pool.splice(Math.floor(random() * pool.length), 1)[0];
+				if (!u) throw new Error(`${label}: more reactions than people to give them`);
+				await prisma.messageReaction.create({ data: { messageId: id, userId: idOf(u), emoji, createdAt: new Date(m.at.getTime() + MINUTE) } });
+			}
+		}
+
+		// ── who read what: everyone everything they were there for; the main user all but his unread
+		const unread = g.unread ?? 0;
+		if (unread) {
+			const tail = stored.slice(stored.length - unread);
+			if (tail.length !== unread || tail.some((s) => s.m.from === mainId)) throw new Error(`${label}: the last ${unread} messages must all be someone else's (unread)`);
+		}
+		for (const u of everyone) {
+			const uid = idOf(u);
+			const until = leftAt.get(u);
+			const theirs = stored.filter((s) => s.m.at >= joinedAt.get(u)! && (!until || s.m.at <= until));
+			const readable = uid === mainId ? theirs.slice(0, theirs.length - unread) : theirs;
+			const upTo = readable[readable.length - 1];
+			if (!upTo) continue;
+			await prisma.conversationMember.updateMany({ where: { conversationId: conv.id, userId: uid }, data: { lastReadId: upTo.id, lastReadAt: now, readChangedAt: now } });
+			const seen = readable.filter((s) => s.m.from !== uid && s.m.kind === "text");
+			if (channel) {
+				// a channel's views: each subscriber once per post they passed
+				if (seen.length) await prisma.messageView.createMany({ data: seen.map((s) => ({ messageId: s.id, userId: uid, createdAt: s.m.at })), skipDuplicates: true });
+			} else {
+				// "seen by" of the main user's own messages of the last week (older seen times are not kept)
+				const mine = seen.filter((s) => s.m.from === mainId && now.getTime() - s.m.at.getTime() < 7 * 24 * 60 * MINUTE);
+				if (mine.length) {
+					await prisma.messageReceipt.createMany({
+						data: mine.map((s) => ({ messageId: s.id, userId: uid, conversationId: conv.id, seenAt: new Date(Math.min(now.getTime() - MINUTE, s.m.at.getTime() + (1 + random() * 40) * MINUTE)) })),
+						skipDuplicates: true,
+					});
+				}
+			}
+		}
+		if (channel) {
+			for (const { id } of texts) {
+				const views = await prisma.messageView.count({ where: { messageId: id } });
+				await prisma.message.update({ where: { id }, data: { views } });
+			}
+		}
+	}
+	return { groups: groups.filter((g: Group) => g.type === "group").length, channels: groups.filter((g: Group) => g.type === "channel").length, messages };
 }
 
 export { prisma, people, PASSWORD, MAIN };

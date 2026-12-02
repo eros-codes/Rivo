@@ -1,9 +1,10 @@
 // What is on screen: the open chat, panels, dialogs, menus, search and the
 // selection — each tied to the back button.
 import { dropCache } from "../state/chatModel";
-import { getRow } from "../state/contactModel";
+import { folderOf, getRow } from "../state/contactModel";
 import { dropComposer, getComposer, patchComposer } from "../state/composerModel";
 import { ui, type Dialog, type Panel } from "../state/stores";
+import type { Folder } from "../state/types";
 import { popLayer, pushLayer } from "./backStack";
 import { clearNotices } from "./feedback";
 import * as realtime from "./realtime";
@@ -36,7 +37,8 @@ export function openChat(convId: number, opts: { focusMessageId?: number | null 
 	closeSearch();
 	closeDialog();
 	closePanel();
-	ui.set((s) => ({ ...s, openConvId: convId }));
+	// (a chat opened from anywhere: the lists show its folder when it closes)
+	ui.set((s) => ({ ...s, openConvId: convId, folder: folderOf(getRow(convId)) }));
 	pushLayer("chat", closeChatQuietly);
 	if (prev !== convId) realtime.send("conversation:join", { conversationId: convId });
 	clearNotices(convId);
@@ -165,4 +167,9 @@ export function cancelSelection(): void {
 	if (!ui.get().selection) return;
 	ui.set((s) => ({ ...s, selection: null }));
 	popLayer("selection");
+}
+
+/** Shows another of the lists' folders (People, Groups, Channels). */
+export function setFolder(folder: Folder): void {
+	if (ui.get().folder !== folder) ui.set((s) => ({ ...s, folder }));
 }

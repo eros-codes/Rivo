@@ -1,5 +1,6 @@
-// The Active Chats list.
-import { useCallback, useEffect, useRef, useState } from "react";
+// The Active Chats list (People), and the Groups and Channels folders' lists:
+// the same chats, as orange pills or as rows of one glass sheet.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ContactRow } from "../../../shared/api/types";
 import { useStore } from "../../../shared/lib/store";
 import { contacts, undoing } from "../../state/stores";
@@ -7,7 +8,7 @@ import { useMeId, useNewestPending } from "../selectors";
 import { ActiveChatCard, type SwipeSide } from "./ActiveChatCard";
 import { ActiveChatSkeletons } from "./Skeletons";
 
-export function ActiveChats({ rows }: { rows: ContactRow[] }) {
+export function ActiveChats({ rows, look = "pill", label = "Active chats", empty = null }: { rows: ContactRow[]; look?: "pill" | "row"; label?: string; empty?: ReactNode }) {
 	const loaded = useStore(contacts, (s) => s.loaded);
 	const meId = useMeId();
 	const pending = useNewestPending();
@@ -34,10 +35,12 @@ export function ActiveChats({ rows }: { rows: ContactRow[] }) {
 	}, [swipe]);
 
 	return (
-		<section ref={section} className="active-chats-container" aria-busy={!loaded} aria-label="Active chats">
-			<h4 className="guid">Active Chats</h4>
+		<section ref={section} className={look === "row" ? "folder-list" : "active-chats-container"} aria-busy={!loaded} aria-label={label}>
+			{look === "pill" && <h4 className="guid">Active Chats</h4>}
 			{!loaded ? (
 				<ActiveChatSkeletons />
+			) : look === "row" && !rows.length ? (
+				empty
 			) : (
 				rows.map((row) => (
 					<ActiveChatCard
@@ -48,6 +51,7 @@ export function ActiveChats({ rows }: { rows: ContactRow[] }) {
 						swipe={swipe?.convId === row.conversationId ? swipe.side : "closed"}
 						onSwipe={onSwipe}
 						fading={!!cleared[row.conversationId] || !!removed[row.conversationId]}
+						look={look}
 					/>
 				))
 			)}

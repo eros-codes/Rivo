@@ -1,6 +1,6 @@
 // A chat in Active Chats. Dragged sideways it reveals its actions: delete
 // and archive on the left, mute and pin on the right (Saved Messages: delete).
-import { memo, useLayoutEffect, useRef, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useLayoutEffect, useRef, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useClickSuppressor } from "../../../shared/lib/hooks";
 import type { ContactRow } from "../../../shared/api/types";
 import { listTime } from "../../../shared/lib/time";
@@ -8,7 +8,8 @@ import { Avatar } from "../../../shared/ui/Avatar";
 import { Icons } from "../../../shared/ui/icons";
 import { deleteChat, setArchived, toggleMute, togglePinChat } from "../../services/actions";
 import { openChat } from "../../services/navigation";
-import { displayName, effectiveLast, isDeletedAccount, isOnline, type EffectiveLast, rowPicture } from "../../state/contactModel";
+import { displayName, effectiveLast, isChannel, isDeletedAccount, isOnline, type EffectiveLast, rowPicture } from "../../state/contactModel";
+import { senderColor } from "../../state/groupModel";
 import type { Pending } from "../../state/types";
 
 export type SwipeSide = "closed" | "left" | "right";
@@ -34,6 +35,8 @@ export interface ActiveChatCardProps {
 	swipe: SwipeSide;
 	onSwipe: (convId: number, side: SwipeSide) => void;
 	fading?: boolean;
+	/** an orange pill (People's Active Chats), or a row of a folder's list (Groups, Channels) */
+	look?: "pill" | "row";
 }
 
 function StatusIcon({ last, saved }: { last: EffectiveLast; saved: boolean }) {
@@ -47,7 +50,23 @@ function StatusIcon({ last, saved }: { last: EffectiveLast; saved: boolean }) {
 	);
 }
 
-export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId, swipe, onSwipe, fading = false }: ActiveChatCardProps) {
+/** A group's preview: "Ann: …", her name in her color. */
+function Preview({ row, text }: { row: ContactRow; text: string }) {
+	const m = row.lastMessage;
+	const who = m?.senderName;
+	if (!who || !m || !text.startsWith(`${who}: `)) return <>{text}</>;
+	return (
+		<>
+			<span className="chat-row-sender" style={{ "--sender": senderColor(m.senderId) } as CSSProperties}>
+				{who}:
+			</span>{" "}
+			{text.slice(who.length + 2)}
+		</>
+	);
+}
+
+export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId, swipe, onSwipe, fading = false, look = "pill" }: ActiveChatCardProps) {
+	const asRow = look === "row";
 	const last = effectiveLast(row, pending, meId);
 	const cardRef = useRef<HTMLDivElement>(null);
 	const drag = useRef<{ id: number; x: number; y: number; base: number; horizontal: boolean | null; moved: number } | null>(null);
@@ -124,7 +143,7 @@ export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId,
 
 	return (
 		<div
-			className={`active-chat-wrapper${fading ? " fading-slow" : ""}`}
+			className={`active-chat-wrapper${asRow ? " as-row" : ""}${fading ? " fading-slow" : ""}`}
 			data-saved={saved ? "true" : "false"}
 			data-conv={row.conversationId}
 			style={fading ? { opacity: 0, pointerEvents: "none" } : undefined}
@@ -141,7 +160,7 @@ export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId,
 			</div>
 			<div
 				ref={cardRef}
-				className={`active-chat${row.isPinned ? " pinned" : ""}`}
+				className={`active-chat${asRow ? " as-row" : ""}${row.isPinned ? " pinned" : ""}${row.isMuted ? " muted" : ""}`}
 				role="button"
 				tabIndex={0}
 				aria-label={`Open chat with ${name}${unread ? `, ${unread} unread` : ""}`}
@@ -179,13 +198,18 @@ export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId,
 					<Avatar
 						name={name}
 						picture={rowPicture(row)}
-						className={`active-chat-profile${isOnline(row) ? " online" : ""}`}
+						className={`active-chat-profile${isOnline(row) ? " online" : ""}${isChannel(row) ? " channel-avatar" : ""}`}
 						online={isOnline(row)}
 						deleted={isDeletedAccount(row)}
 					/>
 				)}
 				<span className="active-chat-info">
 					<span className="active-chat-name" dir="auto">
+						{asRow && isChannel(row) && (
+							<span className="chat-row-kind" aria-hidden="true">
+								<Icons.Channel />
+							</span>
+						)}
 						<span className="active-chat-name-text">{name}</span>
 						{row.isPinned && (
 							<span className="active-chat-pin">
@@ -196,7 +220,7 @@ export const ActiveChatCard = memo(function ActiveChatCard({ row, pending, meId,
 					<span className="active-chat-last-message">
 						{last && <StatusIcon last={last} saved={saved} />}
 						<span className="active-chat-last-text" dir="auto">
-							{last?.text ?? ""}
+							{asRow ? <Preview row={row} text={last?.text ?? ""} /> : (last?.text ?? "")}
 						</span>
 						{row.isMuted && (
 							<span className="active-chat-mute">

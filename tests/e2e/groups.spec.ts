@@ -2,7 +2,7 @@
 // one's chats, talked in (each message says who wrote it), its info page
 // (people, roles, removing someone), an invite link, leaving.
 import { expect } from "@playwright/test";
-import { act, connect, open, openChat, people, say, send, test } from "./support/app.ts";
+import { act, connect, open, openChat, people, say, send, showFolder, test } from "./support/app.ts";
 
 const SHOTS = process.env.SHOTS_DIR;
 
@@ -35,8 +35,15 @@ test("a group: made from the menu, everyone writes in it with their name, its in
 	await expect(A.page.locator(".chat-service", { hasText: "You created the group «Hikers»" })).toBeVisible();
 	await send(A.page, "who's in for Saturday?");
 
-	// Ben: in his list with who wrote the last message; in the chat, Ann's name on it
-	await expect(B.page.locator(".active-chat", { hasText: "Hikers" })).toContainText("Ann: who's in for Saturday?");
+	// Ben: not among People (a group has its own folder), whose tab says something waits there;
+	// in its list with who wrote the last message (her name in her color); in the chat, Ann's name on it
+	// (the line saying it was made, and her message)
+	await expect(B.page.locator(".folder-tab[data-folder=groups] .folder-badge")).toHaveText("2");
+	await expect(B.page.locator("#main-content .active-chat", { hasText: "Hikers" })).toHaveCount(0);
+	await showFolder(B.page, "groups");
+	const row = B.page.locator(".folder-list .active-chat.as-row", { hasText: "Hikers" });
+	await expect(row).toContainText("Ann: who's in for Saturday?");
+	await expect(row.locator(".chat-row-sender")).toHaveText("Ann:");
 	await openChat(B.page, "Hikers");
 	await expect(B.page.locator(".chat-service", { hasText: "Ann created the group «Hikers»" })).toBeVisible();
 	await expect(B.page.locator(".chat-message.incoming .chat-sender", { hasText: "Ann" })).toBeVisible();

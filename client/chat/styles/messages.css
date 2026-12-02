@@ -244,7 +244,8 @@
 /* ─── Reaction badge (iMessage top-corner) ─────────────────────── */
 .reaction-badge-wrap {
 	position: absolute;
-	top: -10px;
+	/* (above the bubble's first line, not on it: two or three of them would cover its first word) */
+	top: -18px;
 	left: -6px;
 	display: flex;
 	flex-direction: row;
@@ -266,7 +267,7 @@
 
 /* Fallback spacing for browsers without :has() support */
 .chat-message.has-reaction {
-	margin-top: 12px;
+	margin-top: 18px;
 }
 
 .reaction-badge {

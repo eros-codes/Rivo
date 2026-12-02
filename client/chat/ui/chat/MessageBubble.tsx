@@ -5,7 +5,7 @@ import { senderColor } from "../../state/groupModel";
 import { memo, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { useClickSuppressor } from "../../../shared/lib/hooks";
 import type { Reaction } from "../../../shared/api/types";
-import { linkify } from "../../../shared/lib/text";
+import { bodyDirection, linkify } from "../../../shared/lib/text";
 import { formatRuns, hasFormatting, type FormatRun } from "../../../../shared/format.ts";
 import { clock, dateAtTime } from "../../../shared/lib/time";
 import { Icons } from "../../../shared/ui/icons";
@@ -134,7 +134,7 @@ function Run({ run, plain }: { run: FormatRun; plain: boolean }) {
 
 function MessageText({ text, style, className, plain = false }: { text: string; style?: CSSProperties; className?: string; plain?: boolean }) {
 	return (
-		<p className={`chat-message-text${className ? ` ${className}` : ""}`} dir="auto" style={style}>
+		<p className={`chat-message-text${className ? ` ${className}` : ""}`} dir={bodyDirection(text) ?? "auto"} style={style}>
 			{hasFormatting(text) ? formatRuns(text).map((run, i) => <Run key={i} run={run} plain={plain} />) : <Linked text={text} plain={plain} />}
 		</p>
 	);

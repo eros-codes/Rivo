@@ -34,6 +34,9 @@ test("a channel: made from the menu, posts reach subscribers who only read, foun
 	await send(A.page, "first post");
 
 	// Ben: the post as the channel's (no name before it), no message box: Mute
+	// Ann's own list: the post as the channel's too (no "You:")
+	await expect(A.page.locator(".folder-list .active-chat", { hasText: "Daily News" })).toContainText("first post");
+	await expect(A.page.locator(".folder-list .active-chat", { hasText: "Daily News" })).not.toContainText("You:");
 	// (in his Channels folder: its tab is there now that he is in one)
 	await showFolder(B.page, "channels");
 	await expect(B.page.locator(".active-chat", { hasText: "Daily News" })).toContainText("first post");

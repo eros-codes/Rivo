@@ -2,6 +2,7 @@
 // actions below it, the rest of the chat dimmed. The message is lifted above
 // the dimming, and moved up when there is no room for the menu below it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { ContactRow, LiveMessage } from "../../../shared/api/types";
 import { Icons } from "../../../shared/ui/icons";
 import { copyText, deleteMessages, forwardSource, react, startEdit, startReply, togglePin } from "../../services/actions";
@@ -223,7 +224,8 @@ export function MessageMenu({
 	// (going away: nothing in it can be tapped any more, and taps reach the chat)
 	const inert: CSSProperties = closing ? { pointerEvents: "none" } : {};
 
-	return (
+	// (on the page itself, not inside the chat: its layer sits under the lists' header and folders, which the dimming must cover too)
+	return createPortal(
 		<>
 			<div
 				className={`chat-overlay${open ? " visible" : ""}`}
@@ -270,6 +272,7 @@ export function MessageMenu({
 					))}
 				</ul>
 			</div>
-		</>
+		</>,
+		document.body,
 	);
 }

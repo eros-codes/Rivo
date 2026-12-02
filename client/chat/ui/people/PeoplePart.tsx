@@ -131,7 +131,8 @@ export function PeoplePart({ phone }: { phone: boolean }) {
 		<div className="people-part" id="people-part" ref={scroller}>
 			<Header hidden={headerHidden} withMusic={hasMusic && !chatOpen} />
 			{((hasMusic && !chatOpen) || !searching) && (
-				<div className={`lists-top${musicOpen ? " music-open" : ""}`}>
+				// (only the player here, open over the lists, moves the folders aside: not one open in a chat beside them)
+				<div className={`lists-top${musicOpen && hasMusic && !chatOpen ? " music-open" : ""}`}>
 					{hasMusic && !chatOpen && <MusicBar attachedBelow={false} />}
 					{!searching && <FolderSwitcher tabs={tabs} current={shown.cur} unread={unread} />}
 				</div>

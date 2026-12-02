@@ -19,7 +19,8 @@
 
 .search-contacts-list {
 	display: grid;
-	grid-template-columns: repeat(8, minmax(0, 1fr));
+	/* as many as fit, none narrower than a name and its line (8 fixed columns squeezed them to slivers next to an open chat) */
+	grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
 	gap: 0.75rem;
 }
 

@@ -2,7 +2,7 @@
 // addresses ever does), writing direction.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkify, textDirection } from "../../client/shared/lib/text";
+import { bodyDirection, linkify, textDirection } from "../../client/shared/lib/text";
 import { normalizeHex } from "../../client/shared/lib/theme";
 
 const links = (text: string) => linkify(text).filter((p) => p.kind === "link").map((p) => (p.kind === "link" ? p.href : ""));
@@ -43,4 +43,13 @@ test("an address in brackets or quotes is still a link", () => {
 	assert.deepEqual(links("(https://rivo.ir)"), ["https://rivo.ir/"]);
 	assert.deepEqual(links('"https://rivo.ir/a"'), ["https://rivo.ir/a"]);
 	assert.deepEqual(links("«www.rivo.ir»"), ["https://www.rivo.ir/"]);
+});
+
+test("a message's way: past @mentions and links (a Persian sentence that starts with @arvin reads right to left)", () => {
+	assert.equal(bodyDirection("@arvin تو چی؟ 👀"), "rtl");
+	assert.equal(bodyDirection("https://rivo.ir/chat ببین اینو"), "rtl");
+	assert.equal(bodyDirection("@sara_k see you there"), "ltr");
+	// only a mention or a link: its own way
+	assert.equal(bodyDirection("@arvin"), "ltr");
+	assert.equal(bodyDirection("👍 123"), null);
 });

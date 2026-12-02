@@ -78,6 +78,25 @@ export function textDirection(text: string): "rtl" | "ltr" {
 	return "ltr";
 }
 
+/**
+ * Which way a message's text reads, by its first letter that has a way —
+ * past @mentions and links (a Persian sentence that starts "@arvin …" still
+ * reads right to left). Null: no letter that says (emoji, numbers): the
+ * browser's own guess.
+ */
+export function bodyDirection(text: string): "rtl" | "ltr" | null {
+	const words = text.replace(/https?:\/\/\S+|www\.\S+|@[\w.]+/g, " ");
+	for (const ch of words) {
+		if (RTL_CHAR.test(ch)) return "rtl";
+		if (LTR_CHAR.test(ch)) return "ltr";
+	}
+	for (const ch of text) {
+		if (RTL_CHAR.test(ch)) return "rtl";
+		if (LTR_CHAR.test(ch)) return "ltr";
+	}
+	return null;
+}
+
 export function isArabicScript(ch: string): boolean {
 	return /[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]/.test(ch);
 }

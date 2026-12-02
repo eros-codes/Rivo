@@ -104,6 +104,8 @@ export function previewText(
 	const who = mine ? "You" : (m.senderName ?? "");
 	if (m.kind === "service") return serviceText(parseService(m.text), who, meId, channel);
 	const line = previewLine(m, mine);
+	// (a channel's posts are the channel's: nobody's name before them, not even "You")
+	if (channel) return line;
 	return m.senderName !== undefined && m.senderName !== null && who ? `${who}: ${line}` : line;
 }
 

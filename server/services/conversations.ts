@@ -28,14 +28,15 @@ export const FRESH = { isPinned: false, pinOrder: null, isMuted: false, isArchiv
  * chat (the second insert fails, and finds the first). Made by `a`: it is in
  * `b`'s list only once something is written in it (a chat someone merely
  * opened, or a contact they merely saved, says nothing to the other person).
+ * `hidden`: not in `a`'s list either, until the caller shows it.
  */
-export async function directChat(a: number, b: number): Promise<{ id: number; created: boolean }> {
+export async function directChat(a: number, b: number, { hidden = false } = {}): Promise<{ id: number; created: boolean }> {
 	const pairKey = pairKeyOf(a, b);
 	const found = await prisma.conversation.findUnique({ where: { pairKey }, select: { id: true } });
 	if (found) return { id: found.id, created: false };
 	try {
 		const made = await prisma.conversation.create({
-			data: { type: "direct", pairKey, createdById: a, members: { create: [{ userId: a }, { userId: b, isHidden: true }] } },
+			data: { type: "direct", pairKey, createdById: a, members: { create: [{ userId: a, isHidden: hidden }, { userId: b, isHidden: true }] } },
 			select: { id: true },
 		});
 		return { id: made.id, created: true };

@@ -43,6 +43,10 @@ export const config = {
 	version,
 	appUrl: (process.env.APP_URL || "http://localhost:3000").replace(/\/$/, ""),
 	trustProxy: isProd && flag("ENABLE_TRUST_PROXY"),
+	// Opening due time capsules. Several servers on one database would race for
+	// them (the one that opens a capsule tells only its own connections): the
+	// tests run many such servers, and turn it on only where it is tested.
+	capsuleJob: flag("ENABLE_CAPSULE_JOB", true),
 	allowedOrigins: new Set(
 		process.env.ALLOWED_ORIGINS
 			? process.env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean)

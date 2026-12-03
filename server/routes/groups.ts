@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import prisma from "../prisma.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { parse } from "../http/validate.ts";
+import { sameText, startsWithText } from "../utils/like.ts";
 import { reply } from "../http/reply.ts";
 import { AddMembers, CreateGroup, GroupIdParam, GroupMemberParam, InviteParam, PublicNameParam, SearchChannels, SetMemberRole, UpdateGroup } from "../../shared/schemas/groups.ts";
 import type { InvitePreview } from "../../shared/api.ts";
@@ -169,7 +170,7 @@ router.get(
 		const query = parse(res, SearchChannels, req.query);
 		if (!query) return;
 		const found = await prisma.conversation.findMany({
-			where: { type: "channel", username: { startsWith: query.q, mode: "insensitive" } },
+			where: { type: "channel", username: startsWithText(query.q) },
 			orderBy: { username: "asc" },
 			take: 20,
 			select: PREVIEW_SELECT,
@@ -184,7 +185,7 @@ router.get(
 	handle("GET /groups/by-username", async (req, res) => {
 		const params = parse(res, PublicNameParam, req.params);
 		if (!params) return;
-		const conv = await prisma.conversation.findFirst({ where: { type: "channel", username: { equals: params.username, mode: "insensitive" } }, select: PREVIEW_SELECT });
+		const conv = await prisma.conversation.findFirst({ where: { type: "channel", username: sameText(params.username) }, select: PREVIEW_SELECT });
 		if (!conv) return void res.status(404).json({ error: "No channel has this name" });
 		return void reply(res, "GET /api/groups/by-username/:username", await previewOf(conv, req.userId));
 	}),

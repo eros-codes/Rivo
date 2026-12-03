@@ -2,6 +2,7 @@
 // without regard to letter case ("Arvin" and "arvin" are the same person),
 // preferring an exact match for accounts created before this rule existed.
 import prisma, { type Prisma } from "../prisma.ts";
+import { sameText } from "./like.ts";
 
 export function normalizeEmail(email: unknown): string {
 	return String(email || "").toLowerCase().trim();
@@ -34,7 +35,7 @@ export async function findUserByUsername(username: unknown, where: Prisma.UserWh
 	if (!u) return null;
 	const exact = await prisma.user.findFirst({ where: { ...where, username: u } });
 	if (exact) return exact;
-	return prisma.user.findFirst({ where: { ...where, username: { equals: u, mode: "insensitive" } } });
+	return prisma.user.findFirst({ where: { ...where, username: sameText(u) } });
 }
 
 /** The account of a mailbox: "a.rvin@gmail.com" finds the one signed up as "arvin@gmail.com". */
@@ -56,14 +57,14 @@ export async function isUsernameTaken(username: unknown, exceptUserId: number | 
 	if (!u) return false;
 	const found = await prisma.user.findFirst({
 		where: {
-			username: { equals: u, mode: "insensitive" },
+			username: sameText(u),
 			...(exceptUserId ? { NOT: { id: exceptUserId } } : {}),
 		},
 		select: { id: true },
 	});
 	if (found) return true;
 	// (a public channel's @name too: rivo…/@name must lead to one place)
-	return !!(await prisma.conversation.findFirst({ where: { username: { equals: u, mode: "insensitive" } }, select: { id: true } }));
+	return !!(await prisma.conversation.findFirst({ where: { username: sameText(u) }, select: { id: true } }));
 }
 
 /**
@@ -72,9 +73,9 @@ export async function isUsernameTaken(username: unknown, exceptUserId: number | 
  */
 export async function isPublicNameTaken(name: string, exceptConvId: number | null = null): Promise<boolean> {
 	const u = normalizeUsername(name);
-	const person = await prisma.user.findFirst({ where: { username: { equals: u, mode: "insensitive" } }, select: { id: true } });
+	const person = await prisma.user.findFirst({ where: { username: sameText(u) }, select: { id: true } });
 	if (person) return true;
-	const chan = await prisma.conversation.findFirst({ where: { username: { equals: u, mode: "insensitive" }, ...(exceptConvId ? { NOT: { id: exceptConvId } } : {}) }, select: { id: true } });
+	const chan = await prisma.conversation.findFirst({ where: { username: sameText(u), ...(exceptConvId ? { NOT: { id: exceptConvId } } : {}) }, select: { id: true } });
 	return !!chan;
 }
 

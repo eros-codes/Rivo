@@ -82,6 +82,8 @@ export function testEnv(port: number, mailFile: string, extra: Env = {}): Env {
 		ACTIVE_KEY_ID: "v1",
 		SECRET_PROVIDER: "",
 		ENABLE_TRUST_PROXY: "",
+		// (the servers share one database: only the one testing capsules opens them)
+		ENABLE_CAPSULE_JOB: "0",
 		SENTRY_DSN: "",
 		MAIL_CAPTURE_FILE: mailFile,
 		// each server its own attachments folder, next to its mail file

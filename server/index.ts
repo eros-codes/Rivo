@@ -28,7 +28,9 @@ import attachmentRoutes from "./routes/attachments.ts";
 import musicRoutes from "./routes/music.ts";
 import { log, requestLogging } from "./utils/logger.ts";
 import { messageOf } from "./utils/errors.ts";
+import { emailKey, findUserByIdentifier, normalizeUsername } from "./utils/userLookup.ts";
 import { processStats } from "./utils/processStats.ts";
+import { BAD_CHARACTERS, hasBadText } from "./http/validate.ts";
 
 // ─── Configuration checks (fail fast with a clear message) ─────────────────
 if (config.isProd && process.env.ALLOW_EPHEMERAL_KEK === "1") {
@@ -112,6 +114,11 @@ app.get("/api/health", async (_req, res) => {
 });
 
 app.use(express.json({ limit: "64kb" }));
+// (a NUL or half a character anywhere in what was sent: refused before any route reads it)
+app.use((req, res, next) => {
+	if (/%00|\u0000/i.test(req.path) || hasBadText(req.body) || hasBadText(req.query)) return void res.status(400).json({ error: BAD_CHARACTERS });
+	next();
+});
 app.use(cookieParser());
 app.use(csrfProtection);
 
@@ -142,6 +149,23 @@ const AUTH_ACCOUNT_FIELD: Record<string, string | undefined> = {
 	"/verify-code": "email",
 	"/register": "email",
 };
+/**
+ * The account a value names, the same for every way of writing it: "Ann",
+ * " @ann ", her email in capitals, with Gmail's dots or a "+tag" — each would
+ * otherwise be an allowance of its own for guessing the one password. A
+ * sign-in name is looked up (her username and her email are one account);
+ * one that names nobody keeps its written-out form.
+ */
+async function accountKeyOf(field: string, value: unknown): Promise<string> {
+	if (typeof value !== "string") return "";
+	const raw = value.trim().slice(0, 254);
+	if (!raw) return "";
+	if (field === "email") return `mail:${emailKey(raw)}`;
+	const user = await findUserByIdentifier(raw).catch(() => null);
+	if (user) return `user:${user.id}`;
+	return /@/.test(raw) && !raw.startsWith("@") ? `mail:${emailKey(raw)}` : `name:${normalizeUsername(raw).toLowerCase()}`;
+}
+
 const authLimiter = rateLimit({
 	windowMs: config.rate.auth.windowMs,
 	limit: config.rate.auth.max,
@@ -153,11 +177,10 @@ const authLimiter = rateLimit({
 	skipSuccessfulRequests: true,
 	// (an IPv6 address counts by its /56 network: one connection gets a whole
 	// range of addresses, any of which would otherwise be a fresh allowance)
-	keyGenerator: (req) => {
+	keyGenerator: async (req) => {
 		const route = req.path.toLowerCase().replace(/\/+$/, "");
 		const field = AUTH_ACCOUNT_FIELD[route];
-		const value = field ? req.body?.[field] : "";
-		return `${ipKeyGenerator(req.ip ?? "")}|${route}|${typeof value === "string" ? value.trim().toLowerCase().slice(0, 254) : ""}`;
+		return `${ipKeyGenerator(req.ip ?? "")}|${route}|${field ? await accountKeyOf(field, req.body?.[field]) : ""}`;
 	},
 	skip: (req) => req.path.toLowerCase().replace(/\/+$/, "") === "/logout",
 	handler: (_req, res) => res.status(429).json({ error: "Too many attempts, try again later" }),
@@ -283,8 +306,10 @@ async function start() {
 	}
 
 	io = initSocket(httpServer);
-	timers.push(setInterval(() => openDueCapsules(), 30_000));
-	openDueCapsules();
+	if (config.capsuleJob) {
+		timers.push(setInterval(() => openDueCapsules(), 30_000));
+		openDueCapsules();
+	}
 	timers.push(setInterval(() => cleanupSessions(), 6 * 60 * 60 * 1000));
 	cleanupSessions();
 	timers.push(setInterval(() => cleanupUploads(), config.media.cleanupEveryMs));

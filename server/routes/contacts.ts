@@ -84,7 +84,10 @@ router.post("/", requireAuth, async (req, res) => {
 		const saved = await prisma.contact.findUnique({ where: { ownerId_contactId: { ownerId: req.userId, contactId: target.id } }, select: { id: true } });
 		if (saved) return void res.status(409).json({ error: "Contact already exists" });
 
-		const chat = await directChat(req.userId, target.id);
+		// (made hidden for this user too, and shown once the contact is saved: a
+		// second add of the same person at the same moment must not take the chat
+		// the first one just made for one that was already in the list)
+		const chat = await directChat(req.userId, target.id, { hidden: true });
 		const members = await prisma.conversationMember.findMany({ where: { conversationId: chat.id }, select: { id: true, userId: true, isHidden: true } });
 		const mine = members.find((m) => m.userId === req.userId)!;
 		const theirs = members.find((m) => m.userId === target.id)!;

@@ -7,7 +7,7 @@ import { Api, befriend, conv, live, newUser, ok, sleep, uniq } from "../support/
 
 let srv: TestServer;
 before(async () => {
-	srv = await startServer();
+	srv = await startServer({ ENABLE_CAPSULE_JOB: "1" });
 });
 after(async () => {
 	await srv?.stop();

@@ -12,6 +12,7 @@ import { findUserByUsername } from "../utils/userLookup.ts";
 import { isoOrNull } from "../utils/wire.ts";
 import { emitToUser } from "../realtime/registry.ts";
 import { parse } from "../http/validate.ts";
+import { startsWithText } from "../utils/like.ts";
 import { applyPrivacy, relationsFor } from "../utils/privacy.ts";
 import { isUsernameTaken } from "../utils/userLookup.ts";
 import { clearSessionCookies, revokeAllSessions, revokeOtherSessions } from "../auth/sessions.ts";
@@ -115,7 +116,7 @@ router.get("/search", requireAuth, async (req, res) => {
 	try {
 		// by the start of their username only (a display name is not searchable: people are not found by name)
 		const users = await prisma.user.findMany({
-			where: { username: { startsWith: q, mode: "insensitive" }, isDeleted: false, NOT: { id: req.userId } },
+			where: { username: startsWithText(q), isDeleted: false, NOT: { id: req.userId } },
 			select: { id: true, name: true, username: true, profilePics: true, bio: true, privacyProfile: true },
 			orderBy: { username: "asc" },
 			take: 10,

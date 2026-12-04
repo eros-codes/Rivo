@@ -6,7 +6,7 @@ import prisma, { type Prisma } from "../prisma.ts";
 import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { ChangePassword, DeleteAccount, SearchUsers, UpdateProfile, UserIdParam, UsernameParam } from "../../shared/schemas/account.ts";
-import { CONTACT_USER_SELECT, contactRowFor, emitContactUpsert } from "../services/contacts.ts";
+import { blockChanged, CONTACT_USER_SELECT, contactRowFor } from "../services/contacts.ts";
 import { directChat, mayMessage, pairKeyOf, savedKeyOf } from "../services/conversations.ts";
 import { findUserByUsername } from "../utils/userLookup.ts";
 import { isoOrNull } from "../utils/wire.ts";
@@ -16,6 +16,7 @@ import { startsWithText } from "../utils/like.ts";
 import { applyPrivacy, relationsFor } from "../utils/privacy.ts";
 import { isUsernameTaken } from "../utils/userLookup.ts";
 import { clearSessionCookies, revokeAllSessions, revokeOtherSessions } from "../auth/sessions.ts";
+import { mayCheckPassword, TOO_MANY_TRIES, wrongPassword } from "../auth/passwordGuard.ts";
 import { invalidateAll, invalidateConversation } from "../services/caches.ts";
 import { broadcastPresence, broadcastUserUpdate } from "../services/presence.ts";
 import { isOnline } from "../realtime/registry.ts";
@@ -25,6 +26,7 @@ import { log } from "../utils/logger.ts";
 import { meOf } from "../utils/wire.ts";
 import { codeOf } from "../utils/errors.ts";
 import { reply } from "../http/reply.ts";
+import { actingSocket } from "../http/actingSocket.ts";
 import { takeOut } from "../services/groups.ts";
 import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { pictureBudget, receivePicture, removePictures, savePicture } from "../utils/pictures.ts";
@@ -211,16 +213,13 @@ async function setBlock(req: Request, res: Response, blocked: boolean): Promise<
 	if (!params) return;
 	const target = params.id;
 	if (target === req.userId) return void res.status(400).json({ error: "You cannot block yourself" });
+	// (each one tells the other person: not something to do in a loop)
+	if (!spendBudget(req.userId, 1)) return void res.status(429).json(RATE_LIMITED);
 	try {
 		if (!(await prisma.user.findUnique({ where: { id: target }, select: { id: true } }))) return void res.status(404).json({ error: "User not found" });
 		if (blocked) await prisma.block.createMany({ data: [{ blockerId: req.userId, blockedId: target }], skipDuplicates: true });
 		else await prisma.block.deleteMany({ where: { blockerId: req.userId, blockedId: target } });
-		// who may write to whom, and what each of them sees of the other
-		const chat = await prisma.conversation.findUnique({ where: { pairKey: pairKeyOf(req.userId, target) }, select: { id: true, members: { where: { isHidden: false }, select: { id: true, userId: true } } } });
-		if (chat) {
-			invalidateConversation(chat.id);
-			for (const m of chat.members) await emitContactUpsert(m.userId, m.id);
-		}
+		await blockChanged(req.userId, target);
 		return void reply(res, blocked ? "PUT /api/users/:id/block" : "DELETE /api/users/:id/block", { success: true });
 	} catch (e) {
 		log.error("block failed", e);
@@ -231,10 +230,7 @@ router.put("/:id/block", requireAuth, (req, res) => setBlock(req, res, true));
 router.delete("/:id/block", requireAuth, (req, res) => setBlock(req, res, false));
 
 /** The device that made a change (its own connection is not told about it again). */
-function socketOf(req: Request): string | null {
-	const v = req.get("x-socket-id");
-	return typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : null;
-}
+const socketOf = actingSocket;
 
 // ─── Delete account ───────────────────────────────────────────────────────
 router.delete("/me", requireAuth, async (req, res) => {
@@ -244,8 +240,12 @@ router.delete("/me", requireAuth, async (req, res) => {
 	try {
 		const user = await prisma.user.findUnique({ where: { id: req.userId } });
 		if (!user) return void res.status(404).json({ error: "User not found" });
+		if (!mayCheckPassword(req.userId)) return void res.status(429).json(TOO_MANY_TRIES);
 		// 403, not 401: a 401 means "signed out" to the client
-		if (!(await bcrypt.compare(password, user.passwordHash))) return void res.status(403).json({ error: "Wrong password" });
+		if (!(await bcrypt.compare(password, user.passwordHash))) {
+			wrongPassword(req.userId);
+			return void res.status(403).json({ error: "Wrong password" });
+		}
 
 		// they leave their groups and channels first (an owner's goes to someone else in it)
 		const groups = await prisma.conversationMember.findMany({ where: { userId: req.userId, leftAt: null, conversation: { type: { in: ["group", "channel"] } } }, select: { conversationId: true } });
@@ -315,7 +315,11 @@ router.patch("/me/password", requireAuth, async (req, res) => {
 	try {
 		const user = await prisma.user.findUnique({ where: { id: req.userId } });
 		if (!user) return void res.status(404).json({ error: "User not found" });
-		if (!(await bcrypt.compare(currentPassword, user.passwordHash))) return void res.status(403).json({ error: "Wrong password" });
+		if (!mayCheckPassword(req.userId)) return void res.status(429).json(TOO_MANY_TRIES);
+		if (!(await bcrypt.compare(currentPassword, user.passwordHash))) {
+			wrongPassword(req.userId);
+			return void res.status(403).json({ error: "Wrong password" });
+		}
 		const passwordHash = await bcrypt.hash(newPassword, config.bcryptRounds);
 		await prisma.user.update({ where: { id: req.userId }, data: { passwordHash, passwordChangedAt: new Date() } });
 		const signedOut = await revokeOtherSessions(req.userId, req.sessionId);

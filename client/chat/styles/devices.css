@@ -112,6 +112,14 @@
 	opacity: 0.6;
 	cursor: default;
 }
+/* a fresh sign-in waits before it may sign others out */
+.devices-wait {
+	margin: 0 1.25rem 1rem;
+	font-size: 0.78rem;
+	line-height: 1.5;
+	color: var(--chat-time);
+	text-align: center;
+}
 @media (hover: hover) {
 	.device-signout:not(:disabled):hover {
 		background: rgba(255, 85, 85, 0.1);

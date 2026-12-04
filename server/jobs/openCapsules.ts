@@ -3,7 +3,7 @@ import prisma from "../prisma.ts";
 import push from "../utils/push.ts";
 import { envNumber } from "../config.ts";
 import { loadReplySenders, MESSAGE_INCLUDE, serializeMessage } from "../utils/messageView.ts";
-import { getRecipientsCached } from "../services/caches.ts";
+import { getMembersCached, getRecipientsCached } from "../services/caches.ts";
 import { withReadStateOne } from "../services/conversations.ts";
 import { deliverToConversation, hasVisibleSocket } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
@@ -32,10 +32,18 @@ export async function openDueCapsules(): Promise<void> {
 			opened++;
 			const message = await withReadStateOne({ ...msg, openedAt: now, updatedAt: now });
 			const replySenders = await loadReplySenders([message]);
-			// every device of both people, each with the message as they may see it
+			// every device of everyone in the chat, each with the message as they may see it
+			// (the sender's view and everyone else's: each made once); not to someone
+			// whose history starts after it (a group that hides it from people who join)
+			const views = new Map<boolean, ReturnType<typeof serializeMessage>>();
+			const viewFor = (uid: number) => {
+				const own = uid === msg.senderId;
+				return views.get(own) ?? views.set(own, serializeMessage(message, uid, { now, replySenders })).get(own)!;
+			};
 			await deliverToConversation(msg.conversationId, "message:capsule:opened", null, {
+				messageId: msg.id,
 				perUser: (uid) => {
-					const view = serializeMessage(message, uid, { now, replySenders });
+					const view = viewFor(uid);
 					return {
 						messageId: msg.id,
 						conversationId: msg.conversationId,
@@ -49,11 +57,12 @@ export async function openDueCapsules(): Promise<void> {
 			}).catch((e: unknown) => log.error("capsule delivery failed", messageOf(e) || e));
 
 			try {
-				const rows = await getRecipientsCached(msg.conversationId);
+				const [rows, members] = await Promise.all([getRecipientsCached(msg.conversationId), getMembersCached(msg.conversationId)]);
+				const after = new Set(members.filter((m) => m.visibleFromId > msg.id).map((m) => m.userId));
 				const notified = new Set<number>();
 				for (const row of rows) {
 					const uid = row.ownerId;
-					if (uid === msg.senderId || notified.has(uid) || row.isMuted || row.isBlocked) continue;
+					if (uid === msg.senderId || notified.has(uid) || row.isMuted || row.isBlocked || after.has(uid)) continue;
 					notified.add(uid);
 					if (hasVisibleSocket(uid)) continue;
 					push

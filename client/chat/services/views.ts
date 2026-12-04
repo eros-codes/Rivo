@@ -32,7 +32,12 @@ function flush(): void {
 	realtime
 		.request("messages:viewed", { conversationId: batch.convId, messageIds: ids })
 		.then((ack) => {
-			if (ack.error !== undefined || ack.counted.length === 0) return;
+			// refused (too much at once): they may be told again, next time they are on screen
+			if (ack.error !== undefined) {
+				for (const id of ids) done.delete(id);
+				return;
+			}
+			if (ack.counted.length === 0) return;
 			const counted = new Set(ack.counted);
 			updateExisting(batch.convId, (c) => ({ ...c, messages: c.messages.map((m) => (counted.has(m.id) ? { ...m, views: m.views + 1 } : m)) }));
 		})

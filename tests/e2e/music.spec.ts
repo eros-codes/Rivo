@@ -418,8 +418,10 @@ test("phase 3: the song's colors, a heart, a group's favorite, the part they lov
 		const m = messages.find((x) => "attachment" in x && (x.attachment?.meta.title === title || x.attachment?.meta.name?.startsWith(title)));
 		return m && "attachment" in m ? m.attachment!.id : 0;
 	};
+	// (each listen its own moment: the server keeps a listen, its start and session, once)
+	let moment = 0;
 	const heard = (attachmentId: number, over: Partial<ListenInput> = {}): ListenInput => {
-		const now = new Date();
+		const now = new Date(Date.now() - ++moment);
 		return { attachmentId, startedAt: now.toISOString(), listenedMs: 4000, durationMs: 4000, endMs: 4000, outcome: "complete", hour: now.getHours(), weekday: now.getDay(), month: now.getMonth(), device: "computer", attention: "watching", sessionId: "past-session", firstOfDay: false, seeks: [], shuffle: false, ...over };
 	};
 	for (const u of [ann!, ben!]) expect((await u.post<"POST /api/music/listens">("/api/music/listens", { events: [heard(idOf("Golden Hour"))] })).data.accepted).toBe(1);

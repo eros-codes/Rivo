@@ -6,7 +6,6 @@ body {
 	min-height: 100vh;
 }
 
-
 /* ── Nav ────────────────────────────────────────────────────────────────── */
 .privacy-nav {
 	display: flex;
@@ -216,18 +215,6 @@ body {
 
 .privacy-section a:hover {
 	border-color: #fa5f1a;
-}
-
-/* ── Disclaimer ─────────────────────────────────────────────────────────── */
-.privacy-disclaimer {
-	padding: 1.25rem 1.5rem;
-	background: rgba(250, 95, 26, 0.06);
-	border: 1px solid rgba(250, 95, 26, 0.15);
-	border-radius: 1rem;
-	font-size: 0.8rem;
-	color: var(--muted, rgba(0, 0, 0, 0.55));
-	line-height: 1.65;
-	margin-bottom: 2.5rem;
 }
 
 /* ── Back link ──────────────────────────────────────────────────────────── */

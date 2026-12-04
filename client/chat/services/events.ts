@@ -188,6 +188,16 @@ function onDeleted(d: ServerEvents["message:deleted"]): void {
 	if (isGroup(row)) refreshRowSoon(d.conversationId);
 	else if (row && fromOther && wasUnseen && row.unreadCount > 0) patchRow(d.conversationId, (r) => ({ unreadCount: Math.max(0, r.unreadCount - 1) }));
 	removeMessages(d.conversationId, [d.messageId]);
+	dropQuotes(d.conversationId, (id) => id === d.messageId);
+}
+
+/** Replies that quoted a deleted message no longer show its text (the server dropped it too). */
+function dropQuotes(convId: number, deleted: (id: number) => boolean): void {
+	updateExisting(convId, (c) =>
+		c.messages.some((m) => !m.isDeleted && m.replyToId !== null && deleted(m.replyToId) && m.replyToText !== null)
+			? { ...c, messages: c.messages.map((m) => (!m.isDeleted && m.replyToId !== null && deleted(m.replyToId) ? { ...m, replyToText: null } : m)) }
+			: c,
+	);
 }
 
 function onBulkDeleted(d: ServerEvents["messages:bulk-deleted"]): void {
@@ -195,6 +205,9 @@ function onBulkDeleted(d: ServerEvents["messages:bulk-deleted"]): void {
 	const convId = d.conversationId;
 	const ids = (getCache(convId)?.messages ?? []).filter((m) => m.id <= d.upToId).map((m) => m.id);
 	removeMessages(convId, ids);
+	// (cleared for both people, a chat of two: a newer reply loses its quote; a
+	// group cleared only for this user keeps what others still see)
+	if (!isGroup(getRow(convId))) dropQuotes(convId, (id) => id <= d.upToId);
 	updateExisting(convId, (c) => ({ ...c, hasMore: false, pinned: c.pinned ? c.pinned.filter((p) => p.id > d.upToId) : c.pinned }));
 	const last = getRow(convId)?.lastMessage;
 	if (!last || last.id <= d.upToId) patchRow(convId, { lastMessage: null, unreadCount: 0 });

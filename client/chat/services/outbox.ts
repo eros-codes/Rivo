@@ -260,30 +260,46 @@ export function holdSends(until: Promise<void>): void {
 	gate = until;
 }
 
+/**
+ * The next message to send, oldest first: in each chat, what was written
+ * after a file still uploading waits for it (the order holds there); other
+ * chats go on meanwhile (a big video to one person holds nobody else's
+ * messages back). Null when none may go now.
+ */
+function nextToSend(queued: Pending[]): Pending | null {
+	const waitingChats = new Set<number>();
+	for (const p of queued) {
+		if (waitingChats.has(p.conversationId)) continue;
+		if (p.files && !allReady(p)) {
+			if (!uploads.has(p.clientId)) {
+				setPending(p.clientId, { status: "failed", error: "The file did not finish uploading before the page closed. Choose it again." });
+				continue;
+			}
+			// (its upload starts the sender again when it is done)
+			waitingChats.add(p.conversationId);
+			continue;
+		}
+		return p;
+	}
+	if (waitingChats.size) runUploads();
+	return null;
+}
+
+const queuedNow = () =>
+	Object.values(outbox.get())
+		.filter((p) => p.status === "queued")
+		.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+
 /** Works through the outbox, oldest first, while connected. */
 export async function pump(): Promise<void> {
 	if (pumping) return;
 	pumping = true;
-	// the next one is a file still uploading: its upload starts the sender again when it is done
-	let waitingForUpload = false;
 	try {
 		await gate;
 		while (realtime.isConnected()) {
-			const queued = Object.values(outbox.get())
-				.filter((p) => p.status === "queued")
-				.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
-			const next = queued[0];
+			const queued = queuedNow();
+			const next = nextToSend(queued);
 			if (!next) break;
-			// a file goes once all of it is on the server; what was written after it waits (the order holds)
-			if (next.files && !allReady(next)) {
-				if (!uploads.has(next.clientId)) {
-					setPending(next.clientId, { status: "failed", error: "The file did not finish uploading before the page closed. Choose it again." });
-					continue;
-				}
-				runUploads();
-				waitingForUpload = true;
-				break;
-			}
 			const result = next.batchId
 				? await sendBatch(queued.filter((p) => p.batchId === next.batchId))
 				: await sendOne(next);
@@ -293,8 +309,9 @@ export async function pump(): Promise<void> {
 	} finally {
 		pumping = false;
 	}
-	// something was added while the last request was out
-	if (!waitingForUpload && realtime.isConnected() && Object.values(outbox.get()).some((p) => p.status === "queued")) void pump();
+	// something that may go now was added while the last request was out (not one
+	// waiting behind a file in its chat: that file's upload starts the sender again)
+	if (realtime.isConnected() && nextToSend(queuedNow()) !== null) void pump();
 }
 
 /** After reconnecting: messages that failed only for lack of an answer go again. */

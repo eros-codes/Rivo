@@ -37,7 +37,9 @@ export interface Member {
 	visibleFromId: number;
 }
 
-const membership = new Map<string, { res: boolean; ts: number }>(); // `${convId}:${userId}`
+// convId → userId → in it? (by chat: a change to one chat drops its entries without looking at the others')
+const membership = new Map<number, Map<number, { res: boolean; ts: number }>>();
+let membershipSize = 0;
 const recipients = new Map<number, { data: Recipient[]; ts: number }>(); // convId → contact rows
 const members = new Map<number, { data: Member[]; ts: number }>(); // convId → members
 
@@ -74,13 +76,27 @@ export const channelRoom = (convId: number): string => `channel:${convId}`;
 export const userRoom = (userId: number): string => `user:${userId}`;
 
 export async function isMember(convId: number, userId: number): Promise<boolean> {
-	const key = `${convId}:${userId}`;
-	const hit = membership.get(key);
+	const hit = membership.get(convId)?.get(userId);
 	if (hit && Date.now() - hit.ts < MEMBERSHIP_TTL) return hit.res;
 	// (someone who left is no longer in it)
 	const row = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { id: true } });
-	put(membership, key, { res: !!row, ts: Date.now() }, MEMBERSHIP_MAX);
+	rememberMembership(convId, userId, !!row);
 	return !!row;
+}
+
+function rememberMembership(convId: number, userId: number, res: boolean): void {
+	// full: the chat cached longest ago goes (a whole chat at a time)
+	if (membershipSize >= MEMBERSHIP_MAX) {
+		const oldest = membership.keys().next().value;
+		if (oldest !== undefined) {
+			membershipSize -= membership.get(oldest)?.size ?? 0;
+			membership.delete(oldest);
+		}
+	}
+	let chat = membership.get(convId);
+	if (!chat) membership.set(convId, (chat = new Map()));
+	if (!chat.has(userId)) membershipSize++;
+	chat.set(userId, { res, ts: Date.now() });
 }
 
 /** Everyone in a conversation, as Recipient. */
@@ -161,13 +177,15 @@ export function invalidateConversation(convId: number | string): void {
 	if (!Number.isInteger(id)) return;
 	recipients.delete(id);
 	members.delete(id);
-	for (const key of membership.keys()) if (key.startsWith(`${id}:`)) membership.delete(key);
+	membershipSize -= membership.get(id)?.size ?? 0;
+	membership.delete(id);
 }
 
 export function invalidateAll(): void {
 	recipients.clear();
 	members.clear();
 	membership.clear();
+	membershipSize = 0;
 }
 
 /** Block state of a direct conversation, from its recipients (who blocks whom). */

@@ -210,6 +210,18 @@ export async function recordListens(userId: number, events: ListenInput[]): Prom
 	});
 	const visible = await visibleFromOf(userId, [...new Set(files.map((f) => f.conversationId))]);
 	const names = await namesOf(files);
+	// a listen is the song, the moment it started and the listening session: one
+	// already kept (a report sent again because its answer was lost, or the
+	// same listen twice in one) teaches nothing twice
+	const sameListen = (attachmentId: number, at: number, sessionId: string) => `${attachmentId}|${at}|${sessionId}`;
+	const kept = new Set(
+		(
+			await prisma.listenEvent.findMany({
+				where: { userId, startedAt: { in: [...new Set(events.map((e) => new Date(Date.parse(e.startedAt))))] } },
+				select: { attachmentId: true, startedAt: true, sessionId: true },
+			})
+		).map((r) => sameListen(r.attachmentId ?? 0, r.startedAt.getTime(), r.sessionId)),
+	);
 	const now = Date.now();
 	const touchedSongs = new Map<string, SongRowDb>();
 	const touchedArtists = new Map<string, ArtistRowDb>();
@@ -222,6 +234,9 @@ export async function recordListens(userId: number, events: ListenInput[]): Prom
 		if (!f || from === undefined || f.messageId === null || f.messageId < from || !named) continue;
 		const at = Date.parse(e.startedAt);
 		if (!(at > now - 14 * 24 * 60 * 60 * 1000 && at < now + 5 * 60 * 1000)) continue;
+		const key = sameListen(f.id, at, e.sessionId);
+		if (kept.has(key)) continue;
+		kept.add(key);
 		// (a listen never holds more than the song, give or take a moment)
 		const ev: ListenInput = { ...e, listenedMs: Math.min(e.listenedMs, e.durationMs + 10_000), endMs: Math.min(e.endMs, e.durationMs + 10_000) };
 		const s = signalOf(ev);
@@ -379,11 +394,24 @@ async function favoritesOf(userId: number, songKeys: string[], now: number): Pro
 	const out: { songKey: string; ms: number }[] = [];
 	for (const [songKey, points] of bySong) {
 		points.sort((a, b) => a.ms - b.ms);
+		// a window six seconds wide slides along the sorted jumps, counting the
+		// listens in it as it goes (once over them all: not every window
+		// gathered again from all of them, which a song on repeat makes huge)
 		let best: { ms: number; listens: number } | null = null;
+		const inWindow = new Map<number, number>(); // listen → its jumps in the window
+		let end = 0;
 		for (let i = 0; i < points.length; i++) {
-			const group = points.filter((p) => p.ms >= points[i]!.ms && p.ms <= points[i]!.ms + 6000);
-			const listens = new Set(group.map((p) => p.listen)).size;
-			if (listens >= 3 && (!best || listens > best.listens)) best = { ms: group[Math.floor(group.length / 2)]!.ms, listens };
+			while (end < points.length && points[end]!.ms <= points[i]!.ms + 6000) {
+				const l = points[end]!.listen;
+				inWindow.set(l, (inWindow.get(l) ?? 0) + 1);
+				end++;
+			}
+			const listens = inWindow.size;
+			if (listens >= 3 && (!best || listens > best.listens)) best = { ms: points[i + Math.floor((end - i) / 2)]!.ms, listens };
+			const l = points[i]!.listen;
+			const left = inWindow.get(l)! - 1;
+			if (left) inWindow.set(l, left);
+			else inWindow.delete(l);
 		}
 		if (best) out.push({ songKey, ms: best.ms });
 	}

@@ -47,6 +47,10 @@ type Events = { [event: string]: (...args: any[]) => void };
 export type RivoServer = Server<Events, Events, Events, SocketData>;
 type RivoSocket = Socket<Events, Events, Events, SocketData>;
 
+/** Parts of the action budget that reading takes (a send costs 1). */
+const SEEN_COST = 0.1;
+const VIEWED_COST = 0.25;
+
 /** How many items a batch payload names (its cost is counted before it is checked). */
 function sizeOf(payload: unknown, key: string): number {
 	const list = payload && typeof payload === "object" ? (payload as Record<string, unknown>)[key] : undefined;
@@ -179,6 +183,9 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 		// log lines written while handling this socket's events say whose they are
 		const on = (event: ClientEventName | "disconnect", handler: (...args: any[]) => unknown) =>
 			socket.on(event, (...args: unknown[]) => withLogContext({ userId, socket: socket.id }, () => handler(...args)));
+		// already online: another device or tab is connected, or this one is back
+		// within the grace period (nobody was told it went offline)
+		const alreadyOnline = userSockets.has(userId) || offlineTimers.has(userId);
 		addSocket(userId, socket.id);
 		if (offlineTimers.has(userId)) {
 			clearTimeout(offlineTimers.get(userId));
@@ -194,7 +201,8 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 			})
 			.catch((e: unknown) => log.error("joining channel rooms failed", messageOf(e) || e));
 
-		(async () => {
+		// (a second tab or a quick reconnect changes nothing anyone sees: no write, no broadcast)
+		if (!alreadyOnline) (async () => {
 			try {
 				await prisma.user.update({ where: { id: userId }, data: { isOnline: true } });
 				await broadcastPresence(userId, { online: true });
@@ -244,11 +252,15 @@ export function initSocket(httpServer: HttpServer): RivoServer {
 		action("messages:delete", (p) => batchCost(sizeOf(p, "messageIds"), 10), (data) => deleteMessagesAs(actor(), data));
 		action("message:pin", 1, (data) => togglePinAs(actor(), data));
 		action("reaction:add", 1, (data) => reactAs(actor(), data));
-		// (a screenful of a channel's posts at a time: cheap, but each is a write)
-		action("messages:viewed", (p) => batchCost(sizeOf(p, "messageIds"), 50), (data) => markViewedAs(actor(), data));
+		// (a screenful of a channel's posts at a time, every half second or so while
+		// scrolling: a small part of the budget, so reading a channel never leaves
+		// too little of it to write)
+		action("messages:viewed", (p) => Math.min(1, Math.max(VIEWED_COST, sizeOf(p, "messageIds") / 400)), (data) => markViewedAs(actor(), data));
 
 		on("message:seen", async (payload: unknown, cb: unknown) => {
 			const reply = answer<"message:seen">(cb);
+			// (each one is a few lookups and a write: not free, but a sliver of the budget)
+			if (!spendBudget(userId, SEEN_COST)) return reply(RATE_LIMITED);
 			const input = read("message:seen", payload);
 			if (!input.ok) return reply({ error: input.error });
 			// a "join" sent just before is still being checked: wait for it

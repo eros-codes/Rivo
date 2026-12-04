@@ -92,11 +92,6 @@ export function hasVisibleSocket(userId: number): boolean {
 	return socketsOfUser(userId).some((s) => !s.data?.hidden);
 }
 
-/** The user is looking at this conversation right now. */
-export function isUserViewing(userId: number, convId: number): boolean {
-	return socketsOfUser(userId).some((s) => !s.data?.hidden && s.data?.joined?.has(convId));
-}
-
 export function emitToUser<E extends keyof ServerEvents>(userId: number, event: E, payload: ServerEvents[E], { exceptSocketId = null }: { exceptSocketId?: string | null } = {}): void {
 	for (const s of socketsOfUser(userId)) {
 		if (exceptSocketId && s.id === exceptSocketId) continue;

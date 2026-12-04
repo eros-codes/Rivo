@@ -5,6 +5,7 @@ import { expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { connect, open, openChat, people, test } from "./support/app.ts";
+import { live } from "../support/client.ts";
 
 /** A JPEG with a location in it, as a phone's camera writes one. */
 async function cameraPhoto(): Promise<Buffer> {
@@ -299,4 +300,39 @@ test("an album: photos and a video picked together go as one message in rows; op
 	await B.page.keyboard.press("Escape");
 	await expect(B.page.locator(".media-viewer")).toHaveCount(0);
 	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("a file still uploading to one person holds back only that chat: a message to someone else goes at once", async ({ browser }) => {
+	const [ann, ben, cat] = await people("Ann", "Ben", "Cat");
+	await connect(ann!, ben!);
+	const ac = await connect(ann!, cat!);
+	const A = await open(browser, ann!);
+	// the upload's pieces are held up (a big file on a slow connection)
+	let release!: () => void;
+	const held = new Promise<void>((r) => (release = r));
+	await A.page.route("**/api/attachments/*?offset=*", async (route) => {
+		await held;
+		await route.continue();
+	});
+	await openChat(A.page, "Ben");
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file]:not([accept])").setInputFiles({ name: "big.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 big") });
+	await A.page.locator("button.send-btn").click();
+	// (and something typed after it in the same chat waits for it: the order holds there)
+	await A.page.fill(".message-input", "after the file");
+	await A.page.keyboard.press("Enter");
+	// meanwhile, to someone else
+	await openChat(A.page, "Cat");
+	await A.page.fill(".message-input", "not stuck behind Ben's file");
+	await A.page.keyboard.press("Enter");
+	await expect
+		.poll(async () => (await cat!.get<"GET /api/conversations/:id/messages">(`/api/conversations/${ac}/messages`)).data.messages.some((m) => !m.isDeleted && live(m).text === "not stuck behind Ben's file"), { timeout: 8000 })
+		.toBe(true);
+	release();
+	// and Ben's chat keeps its order once the file is up
+	const ab = (await ann!.get<"GET /api/contacts">("/api/contacts")).data.find((r) => r.contact?.id === ben!.me.id)!.conversationId;
+	await expect
+		.poll(async () => (await ann!.get<"GET /api/conversations/:id/messages">(`/api/conversations/${ab}/messages`)).data.messages.filter((m) => !m.isDeleted).map((m) => (live(m).attachments.length ? "file" : live(m).text)), { timeout: 10000 })
+		.toEqual(["file", "after the file"]);
+	expect(A.errors).toEqual([]);
 });

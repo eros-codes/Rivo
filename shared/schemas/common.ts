@@ -58,9 +58,6 @@ export const flag = z
 	.nullish()
 	.transform((v) => v === true);
 
-/** true / false when given, undefined when left out (a change that may not be asked for). */
-export const optionalFlag = (error: string) => z.boolean({ error }).optional();
-
 /** A string that is trimmed; missing / null become "". */
 export const trimmed = (error: string) =>
 	z

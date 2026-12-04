@@ -95,14 +95,25 @@ export async function withReadState<T extends Placed>(rows: T[], db: Prisma.Tran
 		db.conversation.findMany({ where: { id: { in: convIds }, type: "group" }, select: { id: true } }),
 	]);
 	const inGroup = new Set(groups.map((g) => g.id));
+	// (grouped once: a page of a big group is members × messages otherwise, rebuilt per member)
 	const readers = new Map<number, { userId: number; lastReadId: number; joinedAt: Date }[]>();
-	for (const m of members) readers.set(m.conversationId, [...(readers.get(m.conversationId) ?? []), m]);
+	for (const m of members) {
+		const list = readers.get(m.conversationId);
+		if (list) list.push(m);
+		else readers.set(m.conversationId, [m]);
+	}
+	const firstPlay = new Map<number, { userId: number; playedAt: Date | null }[]>();
+	for (const r of played) {
+		const list = firstPlay.get(r.messageId);
+		if (list) list.push(r);
+		else firstPlay.set(r.messageId, [r]);
+	}
 	return rows.map((m) => {
 		if (channels.has(m.conversationId)) return { ...m, isSeen: false, playedAt: null };
 		const group = inGroup.has(m.conversationId);
 		const isSeen = (readers.get(m.conversationId) ?? []).some((r) => r.userId !== m.senderId && r.lastReadId >= m.id && (!group || r.joinedAt <= m.createdAt));
 		let playedAt: Date | null = null;
-		for (const r of played) if (r.messageId === m.id && r.userId !== m.senderId && r.playedAt && (!playedAt || r.playedAt < playedAt)) playedAt = r.playedAt;
+		for (const r of firstPlay.get(m.id) ?? []) if (r.userId !== m.senderId && r.playedAt && (!playedAt || r.playedAt < playedAt)) playedAt = r.playedAt;
 		return { ...m, isSeen, playedAt };
 	});
 }

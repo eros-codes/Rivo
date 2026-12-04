@@ -398,3 +398,40 @@ test("re-sending a message deleted meanwhile answers with its tombstone (and the
 	assert.equal(tomb.isDeleted, true);
 	assert.equal(tomb.clientId, undefined);
 });
+
+test("reactions: two devices tapping at once never fail; someone else's sealed capsule takes none", async () => {
+	const a = await newUser(srv.base, "Rae");
+	const b = await newUser(srv.base, "Rob");
+	const row = await befriend(a, b);
+	const [sa, sa2] = await Promise.all([a.socket().ready, a.socket().ready]);
+	const sb = await b.socket().ready;
+	const m = live(ok(await sb.request("message:send", { conversationId: conv(row), text: "tap me", clientId: "react000001" })).message);
+	for (let round = 0; round < 5; round++) {
+		const answers = await Promise.all([sa, sa2, sa, sa2].map((s) => s.request("reaction:add", { messageId: m.id, emoji: round % 2 ? "🔥" : "👍" })));
+		for (const r of answers) assert.ok(r.success, `a tap failed: ${JSON.stringify(r)}`);
+	}
+	const capsule = live(ok(await sb.request("message:send", { conversationId: conv(row), text: "later", clientId: "react000002", isTimeCapsule: true, scheduledFor: inMinutes(10) })).message);
+	const r = await sa.request("reaction:add", { messageId: capsule.id, emoji: "👍" });
+	assert.ok("error" in r && r.error, "reacted to a sealed capsule");
+	assert.ok((await sb.request("reaction:add", { messageId: capsule.id, emoji: "👍" })).success, "its sender may");
+	for (const s of [sa, sa2, sb]) s.close();
+});
+
+test("a second tab or a quick reconnect does not tell everyone again that the user came online", async () => {
+	const a = await newUser(srv.base, "Pia");
+	const b = await newUser(srv.base, "Pod");
+	const row = await befriend(a, b);
+	// (each has the chat in their list: they wrote to each other)
+	assert.equal((await a.post("/api/messages", { conversationId: conv(row), text: "hi", clientId: "presence0001" })).status, 201);
+	assert.equal((await b.post("/api/messages", { conversationId: conv(row), text: "hey", clientId: "presence0002" })).status, 201);
+	const sb = await b.socket().ready;
+	const first = await a.socket().ready;
+	await sb.waitFor("user:online", (d) => d.userId === a.me.id);
+	const before = sb.of("user:online").filter((d) => d.userId === a.me.id).length;
+	const second = await a.socket().ready;
+	second.close();
+	const third = await a.socket().ready;
+	await sleep(500);
+	assert.equal(sb.of("user:online").filter((d) => d.userId === a.me.id).length, before, "told again");
+	for (const s of [first, third, sb]) s.close();
+});

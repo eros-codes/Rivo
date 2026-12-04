@@ -66,10 +66,13 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 	const info = useStore(groups, (s) => (group ? (s[convId] ?? null) : null));
 	// in a group or a channel, unread is by this user's own pointer ("seen" there is by anyone, or nobody)
 	const readUpTo = group || channel ? row.lastReadId : null;
-	const ctx = useMemo<BubbleContext>(() => {
+	// (without where this user has read up to: that moves with every message read
+	// in a group, and would draw every bubble again; it is added per message below)
+	const base = useMemo<Omit<BubbleContext, "readUpTo">>(() => {
 		const names = new Map((info?.members ?? []).map((m) => [m.person.id, nameIn(m)]));
-		return { meId, saved: row.isSaved, group, channel, nameOf: (id) => (group ? (names.get(id) ?? "") : otherName), readUpTo };
-	}, [meId, row.isSaved, group, channel, info, otherName, readUpTo]);
+		return { meId, saved: row.isSaved, group, channel, nameOf: (id) => (group ? (names.get(id) ?? "") : otherName) };
+	}, [meId, row.isSaved, group, channel, info, otherName]);
+	const ctx = useMemo<BubbleContext>(() => ({ ...base, readUpTo }), [base, readUpTo]);
 	const unreadForMe = (m: LiveMessage) => m.senderId !== meId && m.kind !== "service" && (readUpTo !== null ? m.id > readUpTo : !m.isSeen);
 
 	const ready = cache?.status === "ready";
@@ -100,14 +103,18 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 
 	// ─── What is shown ───────────────────────────────────────────────────
 	// a message that did not change keeps the same bubble data, so its bubble is not drawn again
-	const bubbleCache = useRef(new WeakMap<LiveMessage, { ctx: BubbleContext; data: BubbleData }>());
+	// (nor when only how far this user has read moved: only the bubbles it moved past change)
+	const bubbleCache = useRef(new WeakMap<LiveMessage, { base: typeof base; data: BubbleData }>());
 	const items = useMemo<Item[]>(() => {
 		const out: Item[] = [];
 		const bubbleOf = (m: LiveMessage): BubbleData => {
 			const hit = bubbleCache.current.get(m);
-			if (hit && hit.ctx === ctx) return hit.data;
+			if (hit && hit.base === base) {
+				const unseen = m.senderId !== base.meId && (ctx.readUpTo !== null ? m.id > ctx.readUpTo : !m.isSeen);
+				if (hit.data.unseen === unseen) return hit.data;
+			}
 			const data = fromMessage(m, ctx);
-			bubbleCache.current.set(m, { ctx, data });
+			bubbleCache.current.set(m, { base, data });
 			return data;
 		};
 		if (!messages || clearing) return out;
@@ -124,7 +131,7 @@ export function MessageList({ convId, row, composer, onPinnedInView, pinnedIds, 
 		for (const m of messages) push(bubbleOf(m));
 		for (const p of pending) push(fromPending(p, ctx));
 		return out;
-	}, [messages, pending, ctx, anchorId, clearing]);
+	}, [messages, pending, base, ctx, anchorId, clearing]);
 
 	const byId = useMemo(() => new Map((messages ?? []).map((m) => [m.id, m])), [messages]);
 	const lastKey = items.length ? items[items.length - 1]!.key : null;

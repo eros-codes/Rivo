@@ -62,6 +62,10 @@ export const config = {
 		// how often a used session gets a fresh cookie / last-seen time
 		renewAfterMs: 24 * 60 * 60 * 1000,
 		touchAfterMs: 5 * 60 * 1000,
+		// how old a device's session must be before it may sign other devices
+		// out: someone who just signed in with a stolen password cannot lock
+		// the owner out of their own account first
+		othersAfterMs: num("SESSION_REVOKE_MIN_AGE_HOURS", 24) * 60 * 60 * 1000,
 		// __Host- cookies cannot be planted from another subdomain; they
 		// require https, so plain names are used in development
 		cookie: isProd ? "__Host-rivo_session" : "rivo_session",
@@ -123,4 +127,4 @@ export const config = {
 
 export type Config = typeof config;
 
-export { num as envNumber, flag as envFlag };
+export { num as envNumber };

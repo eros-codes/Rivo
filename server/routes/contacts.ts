@@ -1,13 +1,15 @@
-import { Router, type Request } from "express";
+import { Router } from "express";
 import prisma from "../prisma.ts";
 import { config } from "../config.ts";
 import { requireAuth } from "../middleware/auth.ts";
 import { AddContact, ContactParam, contactsPage, UpdateContact } from "../../shared/schemas/contacts.ts";
 import { parse } from "../http/validate.ts";
 import { reply } from "../http/reply.ts";
+import { actingSocket } from "../http/actingSocket.ts";
 import { findUserByUsername } from "../utils/userLookup.ts";
 import { invalidateConversation } from "../services/caches.ts";
-import { contactRowFor, emitContactUpsert, listPage, serializeList } from "../services/contacts.ts";
+import { blockChanged, contactRowFor, emitContactUpsert, listPage, serializeList } from "../services/contacts.ts";
+import { RATE_LIMITED, spendBudget } from "../services/actionLimit.ts";
 import { directChat, FRESH } from "../services/conversations.ts";
 import { emitToUser } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
@@ -15,12 +17,6 @@ import { codeOf } from "../utils/errors.ts";
 
 const router = Router();
 
-// The device that made a change says which socket it is, so its own
-// connection is not told about it again (it already shows the change).
-const actingSocket = (req: Request): string | null => {
-	const v = req.get("x-socket-id");
-	return typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : null;
-};
 
 // ─── List ─────────────────────────────────────────────────────────────────
 // The chat list: the user's direct chats, groups and Saved Messages (their
@@ -120,6 +116,8 @@ router.patch("/:id", requireAuth, async (req, res) => {
 	const body = parse(res, UpdateContact, req.body);
 	if (!body) return;
 
+	// (a block tells the other person: not something to do in a loop)
+	if (body.isBlocked !== undefined && !spendBudget(req.userId, 1)) return void res.status(429).json(RATE_LIMITED);
 	try {
 		const own = await ownRow(req.userId, id);
 		if (!own || own.isHidden) return void res.status(404).json({ error: "Contact not found" });
@@ -148,6 +146,8 @@ router.patch("/:id", requireAuth, async (req, res) => {
 		}
 		// mute and block decide who gets messages and notifications
 		invalidateConversation(own.conversationId);
+		// a block (or its end) changes what the other person sees of this user
+		if (body.isBlocked !== undefined) await blockChanged(req.userId, own.other, { exceptSocketId: actingSocket(req) });
 		const row = await contactRowFor(req.userId, id);
 		// (removed by another request in the meantime)
 		if (!row) return void res.status(404).json({ error: "Contact not found" });
@@ -161,7 +161,8 @@ router.patch("/:id", requireAuth, async (req, res) => {
 
 // ─── Remove ───────────────────────────────────────────────────────────────
 // The chat leaves this user's list (it comes back, fresh, with a new message)
-// and the person leaves their address book; the other person keeps theirs.
+// and the person leaves their address book; the other person keeps theirs. A
+// block on them stays.
 router.delete("/:id", requireAuth, async (req, res) => {
 	const params = parse(res, ContactParam, req.params);
 	if (!params) return;
@@ -175,8 +176,8 @@ router.delete("/:id", requireAuth, async (req, res) => {
 		await prisma.$transaction(async (tx) => {
 			await tx.conversationMember.update({ where: { id }, data: { isHidden: true, ...FRESH } });
 			await tx.contact.deleteMany({ where: { ownerId: req.userId, contactId: own.other } });
-			// (a block went with the row it was on)
-			await tx.block.deleteMany({ where: { blockerId: req.userId, blockedId: own.other } });
+			// (a block stays: clearing a blocked person out of the list must not let them write again;
+			// it ends only when this user unblocks them, from their profile)
 			// nobody has the chat in their list anymore and it never had a message: it can go
 			const visible = await tx.conversationMember.count({ where: { conversationId: own.conversationId, isHidden: false } });
 			if (visible === 0 && (await tx.message.count({ where: { conversationId: own.conversationId } })) === 0) {

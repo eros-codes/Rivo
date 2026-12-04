@@ -75,6 +75,24 @@ export async function emitGroupUpdated(convId: number): Promise<void> {
 	}
 }
 
+/**
+ * Runs `fn` for one group at a time: counting who is in it and putting more
+ * people in happen as one step, so two adds (or joins by link) at the same
+ * moment cannot both find room for the last place and fill it past
+ * GROUP_MEMBERS_MAX. (In this process: Rivo runs as one.)
+ */
+const turns = new Map<number, Promise<unknown>>();
+export function inTurn<T>(convId: number, fn: () => Promise<T>): Promise<T> {
+	const before = turns.get(convId) ?? Promise.resolve();
+	const run = before.catch(() => undefined).then(fn);
+	const done = run.catch(() => undefined);
+	turns.set(convId, done);
+	void done.then(() => {
+		if (turns.get(convId) === done) turns.delete(convId);
+	});
+	return run;
+}
+
 /** The newest message's id in a chat (0 when it has none). */
 async function newestId(convId: number): Promise<number> {
 	const m = await prisma.message.findFirst({ where: { conversationId: convId }, orderBy: { id: "desc" }, select: { id: true } });
@@ -184,25 +202,28 @@ async function refusals(convId: number, adder: Place, ids: number[]): Promise<{ 
  */
 export async function addPeople(g: Placed, ids: number[], { quiet = false }: { quiet?: boolean } = {}): Promise<AddResult> {
 	const convId = g.group.id;
-	const { why, known } = await refusals(convId, g.place, ids);
 	const result: AddResult = { added: [], refused: [] };
-	let room = g.channel ? Infinity : GROUP_MEMBERS_MAX - (await memberCountOf(convId));
 	const entered: { userId: number; memberId: number }[] = [];
-	for (const id of ids) {
-		const reason = why.get(id) ?? null;
-		if (reason) {
-			result.refused.push({ userId: id, reason });
-			continue;
+	// (who may come in, and how much room is left, counted and filled as one step)
+	await inTurn(convId, async () => {
+		const { why, known } = await refusals(convId, g.place, ids);
+		let room = g.channel ? Infinity : GROUP_MEMBERS_MAX - (await memberCountOf(convId));
+		for (const id of ids) {
+			const reason = why.get(id) ?? null;
+			if (reason) {
+				result.refused.push({ userId: id, reason });
+				continue;
+			}
+			if (room <= 0) {
+				result.refused.push({ userId: id, reason: "full" });
+				continue;
+			}
+			room--;
+			if (!known.has(id)) countStranger(g.place.userId);
+			entered.push({ userId: id, memberId: await enter(convId, id, g.group.historyVisible, g.channel) });
+			result.added.push(id);
 		}
-		if (room <= 0) {
-			result.refused.push({ userId: id, reason: "full" });
-			continue;
-		}
-		room--;
-		if (!known.has(id)) countStranger(g.place.userId);
-		entered.push({ userId: id, memberId: await enter(convId, id, g.group.historyVisible, g.channel) });
-		result.added.push(id);
-	}
+	});
 	if (entered.length === 0) return result;
 	invalidateConversation(convId);
 	if (!quiet && !g.channel) {

@@ -336,10 +336,16 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const insertMention = (m: GroupMember) => {
 		if (!mention) return;
 		const text = `@${m.person.username} `;
-		const next = spliceFormatted(getComposer(convId).draft, mention.start, range.start, text);
+		// up to where the caret is now: a letter typed just before Enter may not have
+		// reached `range` yet (it would stay behind the name: "@cara_x a")
+		const draftNow = getComposer(convId).draft;
+		const caret = input.current?.getRange()?.start ?? range.start;
+		const at = mentionAt(stripMarks(draftNow), caret);
+		const start = at?.start ?? mention.start;
+		const next = spliceFormatted(draftNow, start, at ? caret : range.start, text);
 		if (plainLength(next) > MAX_LENGTH) return;
 		setDraft(next);
-		placeCaret(mention.start + text.length);
+		placeCaret(start + text.length);
 	};
 
 	const trackRange = (r: { start: number; end: number } | null) => {

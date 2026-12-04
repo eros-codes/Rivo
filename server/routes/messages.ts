@@ -26,15 +26,13 @@ import { log } from "../utils/logger.ts";
 import { iso, isoOrNull } from "../utils/wire.ts";
 import type { SearchHit, SeenByEntry } from "../../shared/api.ts";
 import { reply } from "../http/reply.ts";
+import { actingSocket } from "../http/actingSocket.ts";
 
 const router = Router();
 
 // A REST call does not come from a socket; X-Socket-Id names the device's
 // socket so it is not sent its own change as an event.
-const actorOf = (req: Request): Actor => {
-	const v = req.get("x-socket-id");
-	return { userId: req.userId, socketId: typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : null };
-};
+const actorOf = (req: Request): Actor => ({ userId: req.userId, socketId: actingSocket(req) });
 
 // Searching decrypts many messages on the server, so each user gets a limited
 // number of searches per minute (typing already waits between keys).

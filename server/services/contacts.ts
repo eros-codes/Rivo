@@ -11,7 +11,8 @@ import { emitToUser } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
 import { messageOf } from "../utils/errors.ts";
 import { iso, isoOrNull } from "../utils/wire.ts";
-import { unreadCounts, withReadState } from "./conversations.ts";
+import { pairKeyOf, unreadCounts, withReadState } from "./conversations.ts";
+import { invalidateConversation } from "./caches.ts";
 import type { ContactRow, MessagePreview, Person } from "../../shared/api.ts";
 import { ADMIN_RIGHTS } from "../../shared/schemas/groups.ts";
 
@@ -160,6 +161,19 @@ export async function contactRowFor(ownerId: number, memberId: number): Promise<
 	if (!row) return null;
 	const [out] = await serializeList([row], ownerId);
 	return out ?? null;
+}
+
+/**
+ * After `blocker` blocked or unblocked `target`: who may write to whom, and
+ * what each sees of the other (online, picture), changed — both lists are
+ * told (the blocked person stops seeing them online at once, wherever the
+ * block was made).
+ */
+export async function blockChanged(blocker: number, target: number, { exceptSocketId = null }: { exceptSocketId?: string | null } = {}): Promise<void> {
+	const chat = await prisma.conversation.findUnique({ where: { pairKey: pairKeyOf(blocker, target) }, select: { id: true, members: { where: { isHidden: false }, select: { id: true, userId: true } } } });
+	if (!chat) return;
+	invalidateConversation(chat.id);
+	for (const m of chat.members) await emitContactUpsert(m.userId, m.id, m.userId === blocker ? { exceptSocketId } : {});
 }
 
 /** Tells the owner's devices about a new or changed row of their list. */

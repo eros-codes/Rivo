@@ -463,29 +463,6 @@ body::after {
 	position: relative;
 	z-index: 1;
 }
-.hero-tag {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.5rem;
-	background: var(--orange-dim);
-	border: 1px solid var(--orange-b);
-	border-radius: 2rem;
-	padding: 0.35rem 1rem;
-	font-size: 0.75rem;
-	font-weight: 600;
-	letter-spacing: 0.08em;
-	text-transform: uppercase;
-	color: var(--orange);
-	margin-bottom: 6rem;
-}
-.hero-tag::before {
-	content: "";
-	width: 6px;
-	height: 6px;
-	background: var(--orange);
-	border-radius: 50%;
-	animation: pulse 2s ease-in-out infinite;
-}
 @keyframes pulse {
 	0%,
 	100% {
@@ -777,7 +754,6 @@ body::after {
 		transform: translate(-50%, -50%) scale(1.3);
 	}
 }
-
 
 /* ── Section Base ──────────────────────────────────────────────────────── */
 section {
@@ -1239,15 +1215,6 @@ section {
   z-index: 1;
 }
 
-.date-pill {
-	display: inline-block;
-	margin: 0.5rem auto;
-	padding: 0.45rem 0.75rem;
-	background: var(--glass-bg-color);
-	color: var(--sub-text-secondary-color);
-	font-size: 0.72rem;
-	border-radius: 999px;
-}
 .phone-input {
 	margin-top: 0.75rem;
 	position: relative;
@@ -1312,27 +1279,6 @@ section {
 .phone-send svg {
 	height: 100%;
 	width: 100%;
-}
-
-.read-dot {
-	display: inline-block;
-	width: 10px;
-	height: 10px;
-	border-radius: 50%;
-	border: 1.5px solid rgba(255,255,255,0.9);
-	background: rgba(255, 255, 255, 0.25);
-	margin-left: 6px;
-	vertical-align: middle;
-}
-.sent-dot {
-	display: inline-block;
-	width: 10px;
-	height: 10px;
-	border-radius: 50%;
-	border: 1.5px solid rgba(255,255,255,0.9);
-	background: transparent;
-	margin-left: 6px;
-	vertical-align: middle;
 }
 
 .about-glow {
@@ -1576,15 +1522,6 @@ section {
 	color: var(--muted);
 	line-height: 1.65;
 }
-.pwa-connector {
-	display: none;
-	position: absolute;
-	top: 2.75rem;
-	right: -10%;
-	width: 20%;
-	height: 1px;
-	background: linear-gradient(90deg, var(--orange-b), transparent);
-}
 .download-cta-wrap {
 	position: relative;
 	z-index: 1;
@@ -1593,24 +1530,6 @@ section {
 	justify-content: center;
 	gap: 1rem;
 	flex-wrap: wrap;
-}
-.download-badge {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.75rem;
-	background: var(--glass);
-	border: 1px solid var(--glass-b);
-	border-radius: 1rem;
-	padding: 0.875rem 1.5rem;
-	transition: all 0.3s;
-	font-size: 0.85rem;
-}
-.download-badge:hover {
-	border-color: rgba(250, 95, 26, 0.3);
-	transform: translateY(-3px);
-}
-.download-badge svg {
-	color: var(--orange);
 }
 
 /* ── Footer ────────────────────────────────────────────────────────────── */

@@ -16,9 +16,7 @@ html.dark-mode {
 }
 
 /* ─── Base shimmer mixin ─────────────────────────────────────────────────── */
-.skel-avatar,
 .skel-line,
-.skel-message,
 .contact-profile.skeleton,
 .active-chat-profile.skeleton {
     background: linear-gradient(
@@ -32,43 +30,11 @@ html.dark-mode {
 }
 
 /* ─── Shapes ─────────────────────────────────────────────────────────────── */
-.skel-avatar {
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    flex-shrink: 0;
-}
-
 .skel-line {
     height: 10px;
     border-radius: 6px;
     display: block;
 }
-
-.skel-message {
-    height: 36px;
-    border-radius: 1rem;
-    max-width: 65%;
-}
-
-/* ─── Layout helpers ─────────────────────────────────────────────────────── */
-.skel-card {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    padding: 10px 14px;
-}
-
-.skel-row {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex: 1;
-    flex-direction: column;
-}
-
-.skel-incoming { align-self: flex-start; }
-.skel-outgoing { align-self: flex-end; }
 
 .skeleton-placeholder { pointer-events: none; }
 
@@ -83,20 +49,14 @@ html.dark-mode {
     flex-direction: column;
 }
 
-.skeleton-placeholder:nth-child(2) .skel-avatar,
-.skeleton-placeholder:nth-child(2) .skel-line,
-.skeleton-placeholder:nth-child(2) .skel-message {
+.skeleton-placeholder:nth-child(2) .skel-line {
     animation-delay: 0.15s;
 }
 
-.skeleton-placeholder:nth-child(3) .skel-avatar,
-.skeleton-placeholder:nth-child(3) .skel-line,
-.skeleton-placeholder:nth-child(3) .skel-message {
+.skeleton-placeholder:nth-child(3) .skel-line {
     animation-delay: 0.3s;
 }
 
-.skeleton-placeholder:nth-child(4) .skel-avatar,
-.skeleton-placeholder:nth-child(4) .skel-line,
-.skeleton-placeholder:nth-child(4) .skel-message {
+.skeleton-placeholder:nth-child(4) .skel-line {
     animation-delay: 0.45s;
 }

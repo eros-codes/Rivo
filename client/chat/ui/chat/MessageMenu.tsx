@@ -10,6 +10,7 @@ import { closeMenu, openDialog, startSelection } from "../../services/navigation
 import { saveFileWithToast } from "../../services/media";
 import { displayName, isChannel, isDeletedAccount, isGroup } from "../../state/contactModel";
 import { memberName } from "../../state/groupModel";
+import { prefersReducedMotion } from "../../../shared/lib/hooks";
 import { can } from "../../../../shared/groups.ts";
 import { plainText } from "../../../../shared/format.ts";
 import { ui } from "../../state/stores";
@@ -21,12 +22,48 @@ const MENU_GAP = 5;
 const EDGE = 8;
 /** How long the menu takes to open and to close (everything moves together: the dimming, the bar, the menu, the message). */
 export const MENU_MS = 180;
+
+// a message on its way back down after its menu closed: its lifted look is let go once it is there
+const settling = new WeakMap<HTMLElement, number>();
 const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 
 interface Layout {
 	bar: CSSProperties;
 	menu: CSSProperties;
 	lift: number;
+	/** the dimming's outline: the whole screen, less the lifted message (its shape) */
+	hole: string;
+}
+
+/**
+ * The dimming, with a hole the shape of the message where it ends up. (The
+ * dimming lives on the page itself, above the chat's own layer, so the
+ * message cannot be raised over it: it is left out of it instead.)
+ */
+function dimmingAround(bubble: HTMLElement, top: number, vw: number, vh: number): string {
+	const r = bubble.getBoundingClientRect();
+	const lift = r.top - top;
+	const f = (n: number) => n.toFixed(1);
+	/** A box with these corners (top-left, top-right, bottom-right, bottom-left), as a path. */
+	const box = (x0: number, y0: number, x1: number, y1: number, [tl, tr, br, bl]: number[]) =>
+		`M${f(x0 + tl!)} ${f(y0)}H${f(x1 - tr!)}A${f(tr!)} ${f(tr!)} 0 0 1 ${f(x1)} ${f(y0 + tr!)}` +
+		`V${f(y1 - br!)}A${f(br!)} ${f(br!)} 0 0 1 ${f(x1 - br!)} ${f(y1)}` +
+		`H${f(x0 + bl!)}A${f(bl!)} ${f(bl!)} 0 0 1 ${f(x0)} ${f(y1 - bl!)}` +
+		`V${f(y0 + tl!)}A${f(tl!)} ${f(tl!)} 0 0 1 ${f(x0 + tl!)} ${f(y0)}Z`;
+	const cs = getComputedStyle(bubble);
+	const max = Math.min(r.width, r.height) / 2;
+	const rad = (v: string) => Math.min(max, parseFloat(v) || 0);
+	const shapes = [box(r.left, top, r.right, top + r.height, [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].map(rad))];
+	// its reactions sit on its top edge, half outside its box: the part above it
+	// stays clear too (only that part: two holes overlapping would dim again)
+	for (const badge of bubble.querySelectorAll<HTMLElement>(".reaction-badge")) {
+		const b = badge.getBoundingClientRect();
+		const y0 = b.top - lift;
+		if (y0 >= top) continue;
+		const rr = Math.min((b.right - b.left) / 2, top - y0, parseFloat(getComputedStyle(badge).borderTopLeftRadius) || 0);
+		shapes.push(box(b.left, y0, b.right, top, [rr, rr, 0, 0]));
+	}
+	return `path(evenodd, "M0 0H${vw}V${vh}H0Z ${shapes.join(" ")}")`;
 }
 
 export function MessageMenu({
@@ -90,35 +127,51 @@ export function MessageMenu({
 		const side: CSSProperties = mine ? { right: Math.max(EDGE, vw - r.right), left: "auto" } : { left: Math.max(EDGE, r.left), right: "auto" };
 		setLayout({
 			lift,
+			hole: dimmingAround(bubble, r.top - lift, vw, vh),
 			bar: { top: Math.max(EDGE, r.top - lift - barH - BAR_GAP), ...side },
 			menu: { top: menuTop, ...side },
 		});
-		// the message rises with the rest (its own quick press transition would make it jump)
+		// first the message rises to where it will stay (its own quick press
+		// transition would make it jump); only once it is there do the dimming,
+		// the reactions and the menu come in, around it
+		clearTimeout(settling.get(bubble));
 		lifted.current = bubble;
 		liftPx.current = lift;
 		bubble.style.transition = `transform ${MENU_MS}ms ${EASE}`;
 		bubble.style.zIndex = "500";
 		bubble.style.transform = lift ? `translateY(-${lift}px)` : "";
-		// placed and painted see-through first, then everything fades in together
-		let frame = requestAnimationFrame(() => {
-			frame = requestAnimationFrame(() => setShown(true));
-		});
+		// (placed and painted see-through first, then everything fades in together)
+		let frame = 0;
+		const timer = window.setTimeout(
+			() => {
+				frame = requestAnimationFrame(() => {
+					frame = requestAnimationFrame(() => setShown(true));
+				});
+			},
+			lift && !prefersReducedMotion() ? MENU_MS : 0,
+		);
 		return () => {
+			clearTimeout(timer);
 			cancelAnimationFrame(frame);
 			lifted.current = null;
-			bubble.style.zIndex = "";
+			// gone: the rest has faded, now the message goes back down to its place
 			bubble.style.transform = "";
-			bubble.style.transition = "";
+			settling.set(
+				bubble,
+				window.setTimeout(() => {
+					bubble.style.zIndex = "";
+					bubble.style.transition = "";
+				}, MENU_MS),
+			);
 		};
 	}, [message.id, mine, scroller]);
 
-	// closing: the message goes back down while the rest fades (it stays above
-	// the dimming until the menu is gone)
-	// (and up again if it is opened again on the way)
+	// closing: the rest fades first, around the message still up; it goes back
+	// down once the menu is gone (above). Opened again on the way: it stays up.
 	useEffect(() => {
 		const bubble = lifted.current;
-		if (!bubble) return;
-		bubble.style.transform = !closing && liftPx.current ? `translateY(-${liftPx.current}px)` : "";
+		if (!bubble || closing) return;
+		bubble.style.transform = liftPx.current ? `translateY(-${liftPx.current}px)` : "";
 	}, [closing]);
 
 	// the chat does not scroll under the menu
@@ -229,7 +282,7 @@ export function MessageMenu({
 		<>
 			<div
 				className={`chat-overlay${open ? " visible" : ""}`}
-				style={{ display: "block", ...inert }}
+				style={{ display: "block", ...inert, ...(layout ? { clipPath: layout.hole } : {}) }}
 				onClick={() => {
 					// the tap that opened it (lifting the finger) does not close it
 					if (Date.now() - openedAt.current > 350) closeMenu();

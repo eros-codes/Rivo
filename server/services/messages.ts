@@ -1,7 +1,7 @@
 // Message actions, shared by the socket handlers and the REST routes.
 // `actor` is { userId, socketId }: the device that acted gets its answer
 // through the ack / HTTP response, every other device gets an event.
-import prisma, { type Message } from "../prisma.ts";
+import prisma, { type Message, type Prisma } from "../prisma.ts";
 import push from "../utils/push.ts";
 import { config } from "../config.ts";
 import { generateDEK, encryptMessage, sealText, wrapDEK } from "../utils/encryption.ts";
@@ -78,6 +78,21 @@ export const DELETED = {
 	replyToText: null,
 	forwardedText: null,
 };
+
+/**
+ * The replies that quote these (now deleted) messages lose the quoted text:
+ * a deleted message keeps no content, its quotes included. They keep saying
+ * what they answered (replyToId, the author's name). (Their change time
+ * moves, so a device that was away learns of it.)
+ */
+async function dropQuotesOf(convId: number, replyToId: Prisma.IntNullableFilter, now: Date): Promise<number[]> {
+	// (a reply is always in the chat of what it quotes)
+	const replies = await prisma.message.findMany({ where: { conversationId: convId, replyToId, replyToText: { not: null } }, select: { id: true } });
+	if (replies.length === 0) return [];
+	const ids = replies.map((r) => r.id);
+	await prisma.message.updateMany({ where: { id: { in: ids } }, data: { replyToText: null, updatedAt: now } });
+	return ids;
+}
 
 /** What a file is called where its caption would go (a quote, a notification) when it has none. */
 const KIND_LABEL: Record<Exclude<MessageKind, "text">, string> = {
@@ -418,11 +433,13 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 	// (unread counts are counted from each member's lastReadId: nothing to add up here)
 	const own = serializeFor(message, actor.userId, p.replyToSenderId);
 
+	// everyone but the sender sees it the same way: decrypted once, not once per member
+	let others: MessageView | undefined;
 	await deliverToConversation(p.convId, "message:new", null, {
 		exceptSocketId: actor.socketId ?? null,
 		selfId: actor.userId,
 		perUser: (uid) => {
-			const view = uid === actor.userId ? own : serializeFor(message, uid, p.replyToSenderId);
+			const view = uid === actor.userId ? own : (others ??= serializeFor(message, uid, p.replyToSenderId));
 			// (a message that was just stored is never deleted; the type cannot know)
 			return view.isDeleted ? undefined : view;
 		},
@@ -432,6 +449,13 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 	return { success: true, message: own };
 }
 
+/** The @usernames a text mentions, lowercased (an @ not glued to a word before it). */
+export function mentionsIn(text: string): Set<string> {
+	const out = new Set<string>();
+	for (const m of stripMarks(text).matchAll(/(?:^|[^A-Za-z0-9_])@([A-Za-z0-9_]+)/g)) out.add(m[1]!.toLowerCase());
+	return out;
+}
+
 function notifyRecipients(actor: Actor, p: Prepared, message: Message): void {
 	(async () => {
 		const sender = await prisma.user.findUnique({ where: { id: actor.userId }, select: { name: true } });
@@ -439,7 +463,9 @@ function notifyRecipients(actor: Actor, p: Prepared, message: Message): void {
 		const locked = isCapsuleLocked(message);
 		const pushed = new Set<number>();
 		// in a group, someone who muted it still hears about a mention of them or a reply to them
-		const mentioned = (r: Recipient) => !!group && !p.channel && !locked && (p.replyToSenderId === r.ownerId || new RegExp(`(^|[^A-Za-z0-9_])@${r.username}(?![A-Za-z0-9_])`, "i").test(stripMarks(p.text)));
+		// (the @names in it, read once: not a pattern per member)
+		const names = group && !p.channel && !locked ? mentionsIn(p.text) : new Set<string>();
+		const mentioned = (r: Recipient) => !!group && !p.channel && !locked && (p.replyToSenderId === r.ownerId || names.has(r.username.toLowerCase()));
 		for (const r of p.recipientRows) {
 			const uid = r.ownerId;
 			if (pushed.has(uid) || (r.isMuted && !mentioned(r)) || hasVisibleSocket(uid)) continue;
@@ -625,6 +651,10 @@ export async function deleteMessagesAs(actor: Actor, { messageIds: ids }: Delete
 		await prisma.message.updateMany({ where: { id: { in: live.map((m) => m.id) } }, data: { ...DELETED, updatedAt: now } });
 		// and no file
 		await dropFilesOfDeleted({ id: { in: live.map((m) => m.id) } });
+		// and nothing of it lives on in the replies that quoted it
+		for (const c of new Set(live.map((m) => m.conversationId))) {
+			await dropQuotesOf(c, { in: live.filter((m) => m.conversationId === c).map((m) => m.id) }, now);
+		}
 
 		const byConv = new Map<number, Message[]>();
 		for (const m of live) {
@@ -690,6 +720,8 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 		if (!message || message.isDeleted) return { error: ERR.notFound };
 		if (!(await mayReach(message.conversationId, actor.userId, message.id))) return { error: ERR.forbidden };
 		if (message.kind === "service") return { error: ERR.service };
+		// someone else's sealed capsule says nothing yet: nothing to react to (as with pinning it)
+		if (isCapsuleLocked(message) && message.senderId !== actor.userId) return { error: ERR.forbidden };
 		const rows = await getRecipientsCached(message.conversationId);
 		const { blockedByMe, blockedByOther } = blockState(rows, actor.userId);
 		if (blockedByMe || blockedByOther) return { error: ERR.forbidden };
@@ -697,11 +729,17 @@ export async function reactAs(actor: Actor, { messageId: msgId, emoji }: ReactDa
 		const key = { messageId_userId: { messageId: msgId, userId: actor.userId } };
 		const existing = await prisma.messageReaction.findUnique({ where: key });
 		let action: Reacted["action"];
+		// (two taps at once from two devices: whichever lands second finds the first's work done, not an error)
 		if (existing && existing.emoji === emoji) {
-			await prisma.messageReaction.delete({ where: key });
+			await prisma.messageReaction.deleteMany({ where: { messageId: msgId, userId: actor.userId, emoji } });
 			action = "removed";
 		} else {
-			await prisma.messageReaction.upsert({ where: key, create: { messageId: msgId, userId: actor.userId, emoji }, update: { emoji } });
+			try {
+				await prisma.messageReaction.upsert({ where: key, create: { messageId: msgId, userId: actor.userId, emoji }, update: { emoji } });
+			} catch (e) {
+				if (codeOf(e) !== "P2002") throw e;
+				await prisma.messageReaction.update({ where: key, data: { emoji } });
+			}
 			action = existing ? "changed" : "added";
 		}
 		const updated = await prisma.message.update({ where: { id: msgId }, data: { updatedAt: new Date() }, select: { updatedAt: true } });
@@ -885,8 +923,11 @@ export async function clearConversation(userId: number, convId: number, { upToId
 	// (one statement however long the chat is: no list of ids)
 	const newest = await prisma.message.findFirst({ where, orderBy: { id: "desc" }, select: { id: true } });
 	if (!newest) return { success: true, upToId: null };
-	await prisma.message.updateMany({ where: { ...where, id: { lte: newest.id } }, data: { ...DELETED, updatedAt: new Date() } });
+	const now = new Date();
+	await prisma.message.updateMany({ where: { ...where, id: { lte: newest.id } }, data: { ...DELETED, updatedAt: now } });
 	await dropFilesOfDeleted({ conversationId: convId, id: { lte: newest.id } });
+	// (newer replies quoting what was cleared lose the quote)
+	await dropQuotesOf(convId, { lte: newest.id }, now);
 	// (newer messages, if any, stay; unread counts are counted, so they follow by themselves)
 	await deliverToConversation(convId, "messages:bulk-deleted", { conversationId: convId, upToId: newest.id });
 	return { success: true, upToId: newest.id };

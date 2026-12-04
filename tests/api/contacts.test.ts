@@ -209,3 +209,41 @@ test("the database itself keeps one row per person in a list", async () => {
 	await assert.rejects(a.db("conversation", "create", { data: { type: "direct", pairKey: pair } }), /Unique constraint/);
 	await assert.rejects(a.db("conversation", "create", { data: { type: "saved", pairKey: `saved:${a.me.id}` } }), /Unique constraint/);
 });
+
+test("blocking from the chat's own menu changes what the blocked person sees at once (as from their profile)", async () => {
+	const a = await newUser(srv.base, "Bea");
+	const b = await newUser(srv.base, "Bob");
+	const row = await befriend(a, b);
+	await writeFirst(a, row);
+	await writeFirst(b, row);
+	assert.equal((await a.patch("/api/users/me", { privacyOnline: "everyone" })).status, 200);
+	const sa = await a.socket().ready;
+	const sb = await b.socket().ready;
+	await sleep(300);
+	const mine = (await contacts(a)).find((c) => c.conversationId === conv(row))!;
+	assert.equal((await a.patch(`/api/contacts/${mine.id}`, { isBlocked: true })).status, 200);
+	const told = await sb.waitFor("contact:upsert", (r) => r.conversationId === conv(row), 3000).catch(() => null);
+	assert.ok(told, "the blocked person's list was not told");
+	assert.equal(told.contact?.isOnline, false, "they still see her online");
+	sa.close();
+	sb.close();
+});
+
+test("a block stays when the blocked person's chat is cleared out of the list", async () => {
+	const a = await newUser(srv.base, "Cleo");
+	const b = await newUser(srv.base, "Carl");
+	const row = await befriend(a, b);
+	await writeFirst(b, row, "hello?");
+	const mine = (await contacts(a)).find((c) => c.conversationId === conv(row))!;
+	assert.equal((await a.patch(`/api/contacts/${mine.id}`, { isBlocked: true })).status, 200);
+	assert.equal((await a.del(`/api/contacts/${mine.id}`)).status, 200);
+	// they still cannot write
+	const r = await b.post("/api/messages", { conversationId: conv(row), text: "let me back in", clientId: "blockstays01" });
+	assert.ok(r.status >= 400, `the blocked person wrote again: ${r.status}`);
+	assert.ok(!(await contacts(a)).some((c) => c.conversationId === conv(row)), "the chat came back to the list");
+	// her profile of him still says blocked, and unblocking there works
+	const profile = (await a.get<"GET /api/users/by-username/:username">(`/api/users/by-username/${b.username}`)).data;
+	assert.equal(profile.isBlocked, true);
+	assert.equal((await a.del(`/api/users/${b.me.id}/block`)).status, 200);
+	assert.equal((await b.post("/api/messages", { conversationId: conv(row), text: "thanks", clientId: "blockstays02" })).status, 201);
+});

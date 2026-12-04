@@ -152,6 +152,55 @@ describe("reset links (VERIFICATION_SEND_LIMIT=3)", () => {
 		// and the sessions from before the reset are over
 		assert.equal((await u.get("/api/users/me")).status, 401);
 	});
+
+	test("one reset link used twice at the same moment sets one password, not two", async () => {
+		const u = await newUser(srv.base, "Twice");
+		const anon = new Api(srv.base);
+		await anon.post("/api/auth/request-password-reset", { identifier: u.username });
+		await new Promise((r) => setTimeout(r, 300));
+		const token = /token=([\w-]+)/.exec((await anon.mails()).filter((m) => m.to === u.email).pop()?.text ?? "")?.[1];
+		assert.ok(token);
+		const answers = await Promise.all(["first-password-1", "second-password-2", "third-password-3"].map((newPassword) => anon.post("/api/auth/reset-password-with-token", { token, newPassword })));
+		assert.equal(answers.filter((r) => r.status === 200).length, 1, `the token worked ${answers.filter((r) => r.status === 200).length} times`);
+	});
+});
+
+describe("the password, asked again behind a session (AUTH_RATE_MAX=5)", () => {
+	let srv: TestServer;
+	before(async () => {
+		srv = await startServer({ AUTH_RATE_MAX: "5" });
+	});
+	after(() => srv?.stop());
+
+	test("a stolen session cannot guess the password through 'change password' or 'delete account'", async () => {
+		const victim = await newUser(srv.base, "Stolen");
+		const statuses: number[] = [];
+		for (let i = 0; i < 4; i++) statuses.push((await victim.patch("/api/users/me/password", { currentPassword: `guess-${i}-xx`, newPassword: "taken-over-1" })).status);
+		for (let i = 0; i < 4; i++) statuses.push((await victim.del("/api/users/me", { password: `guess-${i}-yy` })).status);
+		assert.deepEqual(statuses.slice(0, 5), [403, 403, 403, 403, 403], statuses.join(","));
+		assert.ok(statuses.slice(5).every((s) => s === 429), `guessing went on: ${statuses.join(",")}`);
+		// even the right password waits now (the guesser may have found it)
+		assert.equal((await victim.patch("/api/users/me/password", { currentPassword: "password123", newPassword: "taken-over-1" })).status, 429);
+		assert.equal((await victim.get("/api/users/me")).status, 200, "the account itself still works");
+		// another person is not held back by it
+		const other = await newUser(srv.base, "Bystander");
+		assert.equal((await other.patch("/api/users/me/password", { currentPassword: "wrong-one-1", newPassword: "whatever-1" })).status, 403);
+	});
+});
+
+describe("blocking (SOCKET_RATE_MAX=12)", () => {
+	let srv: TestServer;
+	before(async () => {
+		srv = await startServer({ SOCKET_RATE_MAX: "12", SOCKET_RATE_WINDOW_MS: "60000" });
+	});
+	after(() => srv?.stop());
+
+	test("blocking and unblocking in a loop runs out of the budget (each one tells the other person)", async () => {
+		const [a, b] = await Promise.all([newUser(srv.base, "Toggler"), newUser(srv.base, "Target")]);
+		const statuses: number[] = [];
+		for (let i = 0; i < 20; i++) statuses.push((i % 2 ? await a.del(`/api/users/${b.me.id}/block`) : await a.req("PUT", `/api/users/${b.me.id}/block`)).status);
+		assert.ok(statuses.includes(429), `20 block / unblock, no limit: ${statuses.join(",")}`);
+	});
 });
 
 describe("work per person (SOCKET_RATE_MAX=12, SEARCH_MAX_PER_MINUTE=3)", () => {
@@ -211,5 +260,35 @@ describe("plain requests (HTTP_RATE_MAX=40)", () => {
 		}
 		// the page itself still loads (only the API is limited)
 		assert.notEqual((await fetch(`${srv.base}/`)).status, 429);
+	});
+});
+
+describe("signing other devices out (SESSION_REVOKE_MIN_AGE_HOURS=24)", () => {
+	let srv: TestServer;
+	before(async () => {
+		srv = await startServer({ SESSION_REVOKE_MIN_AGE_HOURS: "24" });
+	});
+	after(() => srv?.stop());
+
+	test("a device that just signed in (a stolen password) cannot throw the owner's devices out; an older one can", async () => {
+		const owner = await newUser(srv.base, "Owner");
+		const thief = new Api(srv.base);
+		assert.equal((await thief.login(owner.username, "password123")).success, true);
+		const list = (await thief.get<"GET /api/sessions">("/api/sessions")).data;
+		assert.ok(list.othersAllowedAt, "the fresh device is not told when it may");
+		const ownerSid = list.sessions.find((s) => !s.current)!.id;
+		assert.equal((await thief.post("/api/sessions/revoke-others")).status, 403);
+		assert.equal((await thief.del(`/api/sessions/${ownerSid}`)).status, 403);
+		assert.equal((await owner.get("/api/users/me")).status, 200, "the owner was signed out");
+		// the owner's older device can end the thief's
+		const thiefSid = list.sessions.find((s) => s.current)!.id;
+		await owner.db("session", "update", { where: { id: ownerSid }, data: { createdAt: new Date(Date.now() - 25 * 3_600_000) } });
+		assert.equal((await owner.get<"GET /api/sessions">("/api/sessions")).data.othersAllowedAt, null);
+		assert.equal((await owner.del(`/api/sessions/${thiefSid}`)).status, 200);
+		assert.equal((await thief.get("/api/users/me")).status, 401);
+		// and a fresh device can always sign itself out
+		const fresh = new Api(srv.base);
+		await fresh.login(owner.username, "password123");
+		assert.equal((await fresh.post("/api/auth/logout")).status, 200);
 	});
 });

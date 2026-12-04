@@ -49,7 +49,11 @@ test("a group: made from the menu, everyone writes in it with their name, its in
 	await expect(B.page.locator(".chat-message.incoming .chat-sender", { hasText: "Ann" })).toBeVisible();
 	await send(B.page, "me!");
 	await expect(A.page.locator(".chat-message.incoming", { hasText: "me!" }).locator(".chat-sender")).toHaveText("Ben");
-	// who saw Ann's message: Ben (he opened the chat), not Cara
+	// who saw Ann's message: Ben (he opened the chat), not Cara. (His screen tells the server
+	// a moment after he opened it: on a slow machine, after his own message got there. The
+	// list is read when it opens, so it is opened once the server knows.)
+	const asked = await A.page.locator(".chat-message", { hasText: "who's in for Saturday?" }).getAttribute("data-message-id");
+	await expect.poll(async () => (await ann!.get<"GET /api/messages/:id/seen">(`/api/messages/${asked}/seen`)).data.count, { timeout: 10_000 }).toBe(1);
 	await act(A.page, "who's in for Saturday?", "Seen By");
 	const seen = A.page.locator("dialog.seen-dialog[open]");
 	await expect(seen.locator(".add-contact-title")).toHaveText("Seen by 1 person");

@@ -490,7 +490,8 @@ export interface Endpoints {
 	"POST /api/groups/:id/join": { response: ContactRow };
 	"POST /api/groups/join/:token": { response: ContactRow };
 
-	"GET /api/sessions": { response: { sessions: DeviceSession[] } };
+	/** othersAllowedAt: when this device may sign others out (a fresh sign-in waits); null once it may */
+	"GET /api/sessions": { response: { sessions: DeviceSession[]; othersAllowedAt: string | null } };
 	"POST /api/sessions/revoke-others": { response: Done & { revoked: number } };
 	"DELETE /api/sessions/:id": { response: Done };
 

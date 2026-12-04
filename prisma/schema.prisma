@@ -170,8 +170,8 @@ model ConversationMember {
   lastReadAt     DateTime?
   /// moves with lastReadId: how other devices catch up after being offline
   readChangedAt  DateTime     @default(now())
+  // (also every lookup by conversationId alone)
   @@unique([conversationId, userId])
-  @@index([conversationId])
   @@index([userId])
   @@index([conversationId, readChangedAt])
 }
@@ -258,11 +258,17 @@ model Message {
   receipts       MessageReceipt[]
   viewers        MessageView[]
   @@unique([senderId, clientId])
-  @@index([conversationId])
-  // pages of a chat (newest first, by time then id)
+  // pages of a chat (newest first, by time then id); also everything that
+  // looks a chat up by conversationId alone
   @@index([conversationId, createdAt, id])
-  // the time-capsule job looks for due capsules every 30 seconds
-  @@index([isTimeCapsule, scheduledFor])
+  // the time-capsule job looks for due capsules every 30 seconds: the ones
+  // not opened yet (opened ones pile up, and are never looked at again)
+  @@index([isTimeCapsule, openedAt, scheduledFor])
+  // a chat's pinned messages (each time it is opened), its one-time messages
+  // (each time someone leaves it), the replies to a message (when it is deleted)
+  @@index([conversationId, isPinned])
+  @@index([conversationId, isOneTime])
+  @@index([replyToId])
   // changes of a chat since a moment (sync after a reconnect)
   @@index([conversationId, updatedAt])
   // unread counts: messages of a chat after a member's lastReadId

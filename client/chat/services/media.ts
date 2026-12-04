@@ -393,13 +393,13 @@ function trim(): void {
 export async function loadPoster(a: WireAttachment, signal?: AbortSignal): Promise<string> {
 	const hit = pictures.get(-a.id);
 	if (hit) return hit;
-	return once_(-a.id, () => fetchPoster(a, signal));
+	return mine(once_(-a.id, () => fetchPoster(a)), signal);
 }
 
-async function fetchPoster(a: WireAttachment, signal?: AbortSignal): Promise<string> {
+async function fetchPoster(a: WireAttachment): Promise<string> {
 	let res: Response;
 	try {
-		res = await fetch(`/api/attachments/${a.id}/poster`, { credentials: "same-origin", signal });
+		res = await fetch(`/api/attachments/${a.id}/poster`, { credentials: "same-origin" });
 	} catch (e) {
 		if ((e as Error)?.name === "AbortError") throw e;
 		throw new ApiError(0, "No connection");
@@ -460,10 +460,29 @@ export async function loadPicture(a: WireAttachment, { keep = true, signal }: { 
 	const hit = pictures.get(a.id);
 	if (hit) return hit;
 	// (the same picture shown twice at once is fetched once)
-	return once_(a.id, async () => {
-		const url = URL.createObjectURL(new Blob([await fetchBytes(a.id, signal)], { type: "image/jpeg" }));
-		remember(a.id, url);
-		return url;
+	return mine(
+		once_(a.id, async () => {
+			const url = URL.createObjectURL(new Blob([await fetchBytes(a.id)], { type: "image/jpeg" }));
+			remember(a.id, url);
+			return url;
+		}),
+		signal,
+	);
+}
+
+/**
+ * A shared fetch as one of its askers waits for it: that asker giving up
+ * (its bubble scrolled away) stops only its own wait, never the fetch the
+ * others wait for too (the viewer opened on the same picture), which then
+ * lands in the cache all the same.
+ */
+function mine<T>(shared: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return shared;
+	if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+	return new Promise<T>((resolve, reject) => {
+		const stop = () => reject(new DOMException("Aborted", "AbortError"));
+		signal.addEventListener("abort", stop, { once: true });
+		shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
 	});
 }
 

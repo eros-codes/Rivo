@@ -35,9 +35,11 @@ async function sendSong(u: TestUser, convId: number, meta: { title?: string; art
 	return start.data.id;
 }
 
+// (each listen its own moment: two listens never start at the same millisecond of one session)
+let moment = 0;
 const listen = (attachmentId: number, over: Partial<ListenInput> = {}): ListenInput => ({
 	attachmentId,
-	startedAt: new Date().toISOString(),
+	startedAt: new Date(Date.now() - ++moment).toISOString(),
 	listenedMs: 199_000,
 	durationMs: 200_000,
 	endMs: 200_000,
@@ -278,4 +280,60 @@ test("phase 3: the part they keep going back to; a group's songs heard through b
 	await report(a, [listen(ours)]);
 	await report(b, [listen(ours)]);
 	assert.deepEqual((await tasteOf(a, pair)).data.chatLoves, []);
+});
+
+test("a report sent again (its answer was lost) teaches nothing twice", async () => {
+	const [a, b] = await Promise.all([newUser(srv.base, "Rex"), newUser(srv.base, "Ria")]);
+	const dm = conv(await befriend(a, b));
+	const song = await sendSong(a, dm, { title: `Again ${seq}`, artist: "Echo" });
+	const events = [listen(song, { startedAt: new Date(Date.now() - 60_000).toISOString() }), listen(song, { sessionId: "session-9" })];
+	const first = (await report(a, events)).data;
+	assert.equal(first.accepted, 2);
+	const plays = first.tastes[0]!.plays;
+	const again = (await report(a, events)).data;
+	assert.equal(again.accepted, 0, "the same listens were kept twice");
+	const taste = (await tasteOf(a, dm)).data.tastes.find((t) => t.plays > 0)!;
+	assert.equal(taste.plays, plays, "a resent report counted again");
+	// the same listen twice in one report: once
+	const twice = listen(song, { startedAt: new Date(Date.now() - 30_000).toISOString(), sessionId: "session-10" });
+	assert.equal((await report(a, [twice, twice])).data.accepted, 1);
+});
+
+test("the part they go back to is worked out quickly, however many jumps they made", async () => {
+	const [a, b] = await Promise.all([newUser(srv.base, "Jay"), newUser(srv.base, "Jo")]);
+	const dm = conv(await befriend(a, b));
+	const song = await sendSong(a, dm, { title: `Loop ${seq}`, artist: "Many" });
+	await report(a, [listen(song, { seeks: [60_000] })]);
+	const row = await a.db<{ songKey: string; artistKey: string }>("listenEvent", "findFirst", { where: { userId: a.me.id, attachmentId: song } });
+	// half a year of a song played on repeat, jumping around in it each time (as many as are ever read)
+	const now = Date.now();
+	await a.db("listenEvent", "createMany", {
+		data: Array.from({ length: 5000 }, (_, i) => ({
+			userId: a.me.id,
+			songKey: row.songKey,
+			artistKey: row.artistKey,
+			attachmentId: song,
+			conversationId: dm,
+			startedAt: new Date(now - (i + 1) * 60_000),
+			listenedMs: 100_000,
+			durationMs: 200_000,
+			endMs: 200_000,
+			outcome: "complete",
+			hour: 12,
+			weekday: 1,
+			month: 5,
+			device: "phone",
+			attention: "watching",
+			sessionId: `bulk-${i}`,
+			firstOfDay: false,
+			shuffle: false,
+			seeks: Array.from({ length: 10 }, (_, k) => 10_000 + ((i * 7919 + k * 104_729) % 180_000)),
+		})),
+	});
+	const t0 = Date.now();
+	const r = await tasteOf(a, dm);
+	const took = Date.now() - t0;
+	assert.equal(r.status, 200);
+	assert.ok(took < 3000, `the taste took ${took} ms (the server is held up while it works)`);
+	assert.equal(r.data.favorites.length, 1);
 });

@@ -84,6 +84,8 @@ export function testEnv(port: number, mailFile: string, extra: Env = {}): Env {
 		ENABLE_TRUST_PROXY: "",
 		// (the servers share one database: only the one testing capsules opens them)
 		ENABLE_CAPSULE_JOB: "0",
+		// (new sessions sign others out at once; the wait is tested where it is the point)
+		SESSION_REVOKE_MIN_AGE_HOURS: "0",
 		SENTRY_DSN: "",
 		MAIL_CAPTURE_FILE: mailFile,
 		// each server its own attachments folder, next to its mail file

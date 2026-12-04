@@ -366,6 +366,9 @@ router.post("/reset-password-with-token", async (req, res) => {
 			include: { user: true },
 		});
 		if (!reset?.user || reset.user.isDeleted) return void res.status(400).json({ error: "Invalid or expired reset token" });
+		// the token is used up first, in one step: the same link sent twice at once sets one password
+		const claimed = await prisma.passwordResetToken.updateMany({ where: { id: reset.id, usedAt: null }, data: { usedAt: new Date() } });
+		if (claimed.count !== 1) return void res.status(400).json({ error: "Invalid or expired reset token" });
 		const passwordHash = await bcrypt.hash(newPassword, config.bcryptRounds);
 		await prisma.$transaction([
 			prisma.passwordResetToken.deleteMany({ where: { userId: reset.user.id } }),

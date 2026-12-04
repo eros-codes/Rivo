@@ -6,6 +6,7 @@ import { requireAuth } from "../middleware/auth.ts";
 import { parse } from "../http/validate.ts";
 import { sameText, startsWithText } from "../utils/like.ts";
 import { reply } from "../http/reply.ts";
+import { actingSocket } from "../http/actingSocket.ts";
 import { AddMembers, CreateGroup, GroupIdParam, GroupMemberParam, InviteParam, PublicNameParam, SearchChannels, SetMemberRole, UpdateGroup } from "../../shared/schemas/groups.ts";
 import type { InvitePreview } from "../../shared/api.ts";
 import { isPublicNameTaken } from "../utils/userLookup.ts";
@@ -23,6 +24,7 @@ import {
 	GROUP_PHOTO_DIR,
 	GROUP_PHOTO_URL_PREFIX,
 	groupInfo,
+	inTurn,
 	inviteLinkOf,
 	joinByLink,
 	mayInvite,
@@ -43,11 +45,6 @@ const router = Router();
 const NOT_FOUND = "Group not found";
 const NOT_ALLOWED = "You can't do that in this group";
 
-// The device that made a change says which socket it is (it shows the change already).
-const actingSocket = (req: Request): string | null => {
-	const v = req.get("x-socket-id");
-	return typeof v === "string" && /^[\w-]{1,64}$/.test(v) ? v : null;
-};
 
 /** Spends from the action budget, or answers 429. */
 function budget(req: Request, res: Response, cost: number): boolean {
@@ -155,11 +152,13 @@ async function joinAs(res: Response, userId: number, conv: { id: number; type: s
 		res.status(403).json({ error: channel ? "An admin removed you from this channel" : "An admin removed you from this group" });
 		return null;
 	}
-	if (!channel && (await memberCountOf(conv.id)) >= GROUP_MEMBERS_MAX) {
-		res.status(409).json({ error: "This group is full" });
-		return null;
-	}
-	return joinByLink(conv.id, userId, conv.historyVisible, channel);
+	// (counted and joined as one step: two joins at once cannot both take the last place)
+	const memberId = await inTurn(conv.id, async () => {
+		if (!channel && (await memberCountOf(conv.id)) >= GROUP_MEMBERS_MAX) return null;
+		return joinByLink(conv.id, userId, conv.historyVisible, channel);
+	});
+	if (memberId === null) res.status(409).json({ error: "This group is full" });
+	return memberId;
 }
 
 // ─── Public channels: found by the start of their @name, opened by it ────

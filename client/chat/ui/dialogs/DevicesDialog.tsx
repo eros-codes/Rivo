@@ -46,7 +46,7 @@ export function describeDevice(ua: string): { name: string; mobile: boolean } {
 	return { name: browser ?? os ?? "Unknown device", mobile };
 }
 
-type Load = { status: "loading" } | { status: "error"; text: string } | { status: "ready"; sessions: DeviceSession[] };
+type Load = { status: "loading" } | { status: "error"; text: string } | { status: "ready"; sessions: DeviceSession[]; othersAllowedAt: string | null };
 
 function Devices() {
 	const [load, setLoad] = useState<Load>({ status: "loading" });
@@ -56,8 +56,8 @@ function Devices() {
 	const fetchList = useCallback(async () => {
 		setLoad({ status: "loading" });
 		try {
-			const { sessions } = await sessionsApi.list();
-			setLoad({ status: "ready", sessions });
+			const { sessions, othersAllowedAt } = await sessionsApi.list();
+			setLoad({ status: "ready", sessions, othersAllowedAt: othersAllowedAt ?? null });
 		} catch (e) {
 			setLoad({ status: "error", text: errorText(e, "Couldn't load your devices.") });
 		}
@@ -69,6 +69,9 @@ function Devices() {
 
 	const sessions = load.status === "ready" ? load.sessions : [];
 	const others = sessions.filter((s) => !s.current);
+	// a device signed in only lately waits before it may sign others out (a stolen
+	// password cannot throw the owner out first)
+	const waitUntil = load.status === "ready" && load.othersAllowedAt && new Date(load.othersAllowedAt).getTime() > now ? load.othersAllowedAt : null;
 
 	const signOut = async (id: string) => {
 		if (busy) return;
@@ -135,7 +138,7 @@ function Devices() {
 								</span>
 							</div>
 							{!s.current && (
-								<button type="button" className="device-signout" disabled={busy !== null} onClick={() => void signOut(s.id)}>
+								<button type="button" className="device-signout" disabled={busy !== null || waitUntil !== null} onClick={() => void signOut(s.id)}>
 									{busy === s.id ? "…" : "Sign out"}
 								</button>
 							)}
@@ -144,9 +147,14 @@ function Devices() {
 				})}
 			</div>
 			{others.length > 1 && (
-				<button type="button" className="devices-signout-all" disabled={busy !== null} onClick={() => void signOutOthers()}>
+				<button type="button" className="devices-signout-all" disabled={busy !== null || waitUntil !== null} onClick={() => void signOutOthers()}>
 					{busy === "others" ? "Signing out…" : "Sign out all other devices"}
 				</button>
+			)}
+			{waitUntil && others.length > 0 && (
+				<p className="devices-wait" role="note">
+					This device signed in recently. For your account's safety, it can sign out other devices from {shortDate(waitUntil)}, {new Date(waitUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.
+				</p>
 			)}
 		</Dialog>
 	);

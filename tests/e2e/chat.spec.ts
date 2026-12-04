@@ -337,3 +337,75 @@ test("the newest message stays clear of the message box as it grows", async ({ b
 	await page.waitForTimeout(500);
 	expect(await gap(), "not under the taller box").toBeGreaterThanOrEqual(0);
 });
+
+test("the message a menu is open on stays clear: the rest is dimmed and blurred, it is not", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	const dm = await connect(ann!, ben!);
+	await say(ben!, dm, "hold me");
+	const reacted = await say(ben!, dm, "me too, with a reaction");
+	const bs = await ben!.socket().ready;
+	await bs.request("reaction:add", { messageId: reacted.id, emoji: "👍" });
+	bs.close();
+	for (const viewport of [undefined, { width: 390, height: 844 }]) {
+		const A = await open(browser, ann!, viewport ? { viewport } : {});
+		await openChat(A.page, "Ben");
+		for (const text of ["hold me", "me too, with a reaction"]) {
+			const b = bubble(A.page, text);
+			await b.click({ button: "right" });
+			await expect(A.page.locator(".message-menu.visible")).toBeVisible();
+			await A.page.waitForTimeout(400);
+			// the dimming has the message's shape cut out of it: what is on top at its middle is the message itself
+			const box = (await b.boundingBox())!;
+			const onTop = await A.page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.closest(".chat-message")?.textContent ?? null, [box.x + box.width / 2, box.y + box.height / 2]);
+			expect(onTop, `${text}: the dimming covers it`).toContain(text);
+			// its reaction too
+			if (text.includes("reaction")) {
+				const badge = (await A.page.locator(".chat-message", { hasText: text }).locator(".reaction-badge-wrap").boundingBox())!;
+				const top = await A.page.evaluate(([x, y]) => document.elementFromPoint(x!, y!)?.className ?? "", [badge.x + badge.width / 2, badge.y + badge.height / 2]);
+				expect(top, "the dimming covers its reaction").not.toContain("chat-overlay");
+			}
+			// and elsewhere it is the dimming
+			const elsewhere = await A.page.evaluate(() => document.elementFromPoint(5, window.innerHeight / 2)?.className ?? "");
+			expect(elsewhere).toContain("chat-overlay");
+			await A.page.keyboard.press("Escape");
+			await expect(A.page.locator(".message-menu.visible")).toHaveCount(0);
+		}
+		expect(A.errors).toEqual([]);
+		await A.context.close();
+	}
+});
+
+test("opening a message's menu: the message rises first, and only once it is up do the dimming and the menu come in", async ({ browser }) => {
+	const [ann, ben] = await people("Ann", "Ben");
+	const dm = await connect(ann!, ben!);
+	for (let i = 0; i < 8; i++) await say(ben!, dm, `filler ${i}`);
+	await say(ben!, dm, "the last one, low on the screen");
+	const A = await open(browser, ann!, { viewport: { width: 390, height: 844 } });
+	await openChat(A.page, "Ben");
+	const b = bubble(A.page, "the last one, low on the screen");
+	const before = (await b.boundingBox())!.y;
+	// watch the moment the menu and the dimming start to show: where is the message then?
+	await A.page.evaluate(() => {
+		const w = window as unknown as { __menuSeenAt?: { top: number; dimmed: boolean } };
+		const obs = new MutationObserver(() => {
+			const menu = document.querySelector(".message-menu.visible");
+			if (!menu || w.__menuSeenAt) return;
+			const msg = [...document.querySelectorAll<HTMLElement>(".chat-message")].find((m) => m.textContent?.includes("the last one"));
+			w.__menuSeenAt = { top: msg!.getBoundingClientRect().top, dimmed: !!document.querySelector(".chat-overlay.visible") };
+		});
+		obs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
+	});
+	await b.click({ button: "right" });
+	await expect(A.page.locator(".message-menu.visible")).toBeVisible();
+	await A.page.waitForTimeout(500);
+	const after = (await b.boundingBox())!.y;
+	const seen = await A.page.evaluate(() => (window as unknown as { __menuSeenAt?: { top: number; dimmed: boolean } }).__menuSeenAt);
+	expect(after, "the message did not rise (the test needs it low on the screen)").toBeLessThan(before - 20);
+	expect(seen, "the menu was never seen coming in").toBeTruthy();
+	expect(Math.abs(seen!.top - after), `the menu came in while the message was still on its way up (at ${seen!.top}, ends at ${after})`).toBeLessThan(2);
+	// closing: the menu goes first, then the message back to its place
+	await A.page.keyboard.press("Escape");
+	await expect(A.page.locator(".message-menu")).toHaveCount(0);
+	await expect.poll(async () => Math.round((await b.boundingBox())!.y)).toBe(Math.round(before));
+	expect(A.errors).toEqual([]);
+});

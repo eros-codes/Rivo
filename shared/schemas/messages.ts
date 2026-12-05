@@ -2,7 +2,7 @@
 // the same schema and the same service).
 import { z } from "zod";
 import { ALBUM_MAX } from "../media.ts";
-import { BATCH_MAX, EMOJI_MAX_LENGTH, MESSAGE_MAX_LENGTH, MESSAGE_SEARCH_MAX } from "../limits.ts";
+import { BATCH_MAX, CLIP_MAX_MS, CLIP_MIN_MS, EMOJI_MAX_LENGTH, MESSAGE_MAX_LENGTH, MESSAGE_SEARCH_MAX } from "../limits.ts";
 import { clientId, flag, id, nullableId, optionalId, toId, trimmed } from "./common.ts";
 import { plainLength, tidyFormatted } from "../format.ts";
 
@@ -32,7 +32,10 @@ function capsuleDate(v: string | number | null | undefined): Date | null | undef
  * message's text, file and author, so `text` is not needed). `replyToId` is
  * quoted by the server from the message itself. `attachmentId`: a finished
  * upload of the sender's (/api/attachments) for this chat; `text` is then its
- * caption and may be empty.
+ * caption and may be empty. `clip` (with `forwardOf`, a song): a part of it,
+ * from where to where (ms), sent as its own message — `text` is then the
+ * sender's note, not the song's caption. `replyAtMs` (with `replyToId`, a
+ * song): the moment of it the reply is about.
  */
 export const SendMessage = z
 	.object({
@@ -47,6 +50,13 @@ export const SendMessage = z
 		clientId,
 		replyToId: optionalId("Invalid replyToId"),
 		scheduledFor: capsuleTime,
+		clip: z
+			.object({
+				startMs: z.number({ error: "Invalid clip" }).int({ error: "Invalid clip" }).min(0, { error: "Invalid clip" }),
+				endMs: z.number({ error: "Invalid clip" }).int({ error: "Invalid clip" }).min(0, { error: "Invalid clip" }),
+			})
+			.nullish(),
+		replyAtMs: z.number({ error: "Invalid replyAtMs" }).int({ error: "Invalid replyAtMs" }).min(0, { error: "Invalid replyAtMs" }).max(4 * 3600_000, { error: "Invalid replyAtMs" }).nullish(),
 	})
 	.superRefine((m, ctx) => {
 		const fail = (message: string) => ctx.addIssue({ code: "custom", message });
@@ -59,6 +69,11 @@ export const SendMessage = z
 		if (files.length > 1 && m.isOneTime) return fail("An album can't be one-time");
 		if (m.isOneTime && m.isTimeCapsule) return fail(INVALID);
 		if (m.forwardOf && (m.isOneTime || m.isTimeCapsule)) return fail(INVALID);
+		if (m.clip) {
+			const len = m.clip.endMs - m.clip.startMs;
+			if (!m.forwardOf || len < CLIP_MIN_MS || len > CLIP_MAX_MS) return fail("Invalid clip");
+		}
+		if (m.replyAtMs != null && !m.replyToId) return fail("Invalid replyAtMs");
 		if (m.isTimeCapsule) {
 			const at = capsuleDate(m.scheduledFor);
 			if (at === null) return fail("scheduledFor required");
@@ -70,6 +85,8 @@ export const SendMessage = z
 		// one list of files, whichever way they came
 		attachmentIds: m.attachmentIds?.length ? m.attachmentIds : m.attachmentId ? [m.attachmentId] : [],
 		clientId: m.clientId ?? null,
+		clip: m.clip ?? null,
+		replyAtMs: m.replyAtMs ?? null,
 		// (a date without the capsule means nothing)
 		scheduledFor: m.isTimeCapsule ? (capsuleDate(m.scheduledFor) ?? null) : null,
 	}));

@@ -23,7 +23,7 @@ span.message-mention {
 /* at the top of a chat with someone not in one's address book */
 .stranger-bar {
 	position: relative;
-	z-index: 100;
+	z-index: var(--z-list-card);
 	width: calc(100% - 2 * var(--edge));
 	margin: 0.4rem auto 0;
 	display: flex;

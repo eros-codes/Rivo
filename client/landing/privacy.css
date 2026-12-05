@@ -18,7 +18,7 @@ body {
 	background: rgba(9, 9, 9, 0.85);
 	backdrop-filter: blur(20px);
 	-webkit-backdrop-filter: blur(20px);
-	z-index: 100;
+	z-index: var(--z-privacy-nav);
 }
 
 .privacy-nav .nav-logo {

@@ -3,7 +3,7 @@
 // between silences), and how it is used (gain, mixing).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyze, camelot, chroma, edges, energyFit, gainDbOf, keyFit, keyOf, loudness, mixPlan, onsets, plausibleDna, tempo, tempoFit, type SongDna } from "../../shared/dna.ts";
+import { analyze, camelot, chroma, edges, energyFit, gainDbOf, keyFit, keyOf, loudness, mixPlan, onsets, plausibleDna, tempo, tempoFit, timbre, DNA_VERSION, type SongDna } from "../../shared/dna.ts";
 
 const SR = 11025;
 
@@ -92,6 +92,36 @@ test("where the music is: silence before and after it left out; a fade at the en
 	assert.ok(edges(fading, SR).fadeOutMs >= 2500, `${edges(fading, SR).fadeOutMs}`);
 });
 
+test("the color of a sound: bass, brightness, how hard the low end hits, how full it is", async () => {
+	const S = 20;
+	let seed = 7;
+	const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+	const make = (f: (t: number) => number) => Float32Array.from({ length: S * SR }, (_, i) => f(i / SR));
+	const kick = (t: number) => {
+		const ph = t % 0.5;
+		return Math.exp(-ph * 18) * Math.sin(2 * Math.PI * 55 * ph) * 0.8;
+	};
+	const held = await timbre(make((t) => 0.5 * Math.sin(2 * Math.PI * 55 * t)), SR);
+	const kicks = await timbre(make(kick), SR);
+	const club = await timbre(make((t) => kick(t) + 0.15 * noise() * Math.exp(-((t % 0.25) * 40))), SR);
+	const guitar = await timbre(make((t) => 0.3 * Math.sin(2 * Math.PI * 440 * t) + 0.15 * Math.sin(2 * Math.PI * 880 * t)), SR);
+	const hiss = await timbre(make(() => 0.3 * noise()), SR);
+	const bright = await timbre(make((t) => 0.3 * Math.sin(2 * Math.PI * 3000 * t)), SR);
+	const silent = await timbre(make(() => 0), SR);
+
+	assert.ok(held.bass > 0.8 && kicks.bass > 0.8, "a bass note, kicks: all bass");
+	assert.ok(guitar.bass < 0.1 && hiss.bass < 0.1 && bright.bass < 0.1, "no bass in a guitar, a hiss, a high tone");
+	assert.ok(kicks.punch > 0.7, `kicks hit (${kicks.punch})`);
+	assert.ok(held.punch < 0.15, `a held bass note does not (${held.punch})`);
+	assert.ok(guitar.punch < 0.1, "without bass nothing hits");
+	assert.ok(bright.brightness > 0.9 && hiss.brightness > 0.7, "a high tone and a hiss: bright");
+	assert.ok(guitar.brightness > 0.1 && guitar.brightness < 0.5, `a guitar's notes: in between (${guitar.brightness})`);
+	assert.ok(held.brightness < 0.1, "a bass note: dark");
+	assert.ok(hiss.fullness > 0.8 && club.fullness > 0.5, "noise, hi-hats over kicks: full");
+	assert.ok(guitar.fullness < 0.2 && held.fullness < 0.2, "two clear notes: not full");
+	assert.deepEqual(silent, { bass: 0, brightness: 0, punch: 0, fullness: 0 }, "silence has no color");
+});
+
 test("all of it at once; mixing: where to start, where to end, how long they overlap", async () => {
 	const x = join(new Float32Array(SR), clicks(124, 60, 0), new Float32Array(2 * SR));
 	const dna = await analyze(x, x, SR, 0.8);
@@ -101,6 +131,13 @@ test("all of it at once; mixing: where to start, where to end, how long they ove
 	assert.ok(plausibleDna(dna));
 	assert.equal(plausibleDna({ ...dna, introEndMs: 45_000 }), false, "half a minute of silence is not an intro");
 	assert.equal(plausibleDna({ ...dna, energyCurve: [1] }), false);
+	// version 2: its color comes with it; an older one has none (and still passes), a half one does not
+	assert.equal(dna.version, DNA_VERSION);
+	for (const k of ["bass", "brightness", "punch", "fullness"] as const) assert.ok(dna[k]! >= 0 && dna[k]! <= 1, k);
+	const { bass: _b, brightness: _r, punch: _p, fullness: _f, ...v1 } = dna;
+	assert.ok(plausibleDna({ ...v1, version: 1 }), "a version 1 DNA, without color");
+	assert.equal(plausibleDna({ ...v1, version: 2 }), false, "a version 2 one must have its color");
+	assert.equal(plausibleDna({ ...dna, punch: 1.5 }), false);
 
 	assert.equal(tempoFit(70, 140), 1, "a double is the same beat");
 	assert.ok(tempoFit(120, 128) < 0.5);

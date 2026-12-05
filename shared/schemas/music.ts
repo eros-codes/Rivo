@@ -50,6 +50,11 @@ export const SongDnaSchema = z.object({
 	keyStrength: z.number({ error: INVALID }).min(0).max(1),
 	energy: z.number({ error: INVALID }).min(0).max(1),
 	energyCurve: z.array(z.number({ error: INVALID }).min(0).max(1)).length(32, { error: INVALID }),
+	// its color as sound (version 2 on)
+	bass: z.number({ error: INVALID }).min(0).max(1).optional(),
+	brightness: z.number({ error: INVALID }).min(0).max(1).optional(),
+	punch: z.number({ error: INVALID }).min(0).max(1).optional(),
+	fullness: z.number({ error: INVALID }).min(0).max(1).optional(),
 });
 export const SaveDna = z.object({ attachmentId: id(INVALID), dna: SongDnaSchema });
 

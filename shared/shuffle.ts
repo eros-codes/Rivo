@@ -90,8 +90,8 @@ export interface ShuffleSong {
 	senderId: number;
 	/** when it was sent (ms) */
 	sentAt: number;
-	/** its DNA, when known (phase 2: tempo, key, energy) */
-	dna?: Pick<SongDna, "bpm" | "keyPc" | "keyMinor" | "keyStrength" | "energy"> | null;
+	/** its DNA, when known (phase 2: tempo, key, energy; version 2: its color as sound) */
+	dna?: (Pick<SongDna, "bpm" | "keyPc" | "keyMinor" | "keyStrength" | "energy"> & Partial<Pick<SongDna, "bass" | "brightness" | "punch" | "fullness">>) | null;
 	/** in a group or channel: how many of its people heard it through (phase 3; never who) */
 	chatLove?: number;
 }
@@ -105,9 +105,169 @@ export interface Session {
 	lastAt: number;
 	/** the latest first */
 	felt: Felt[];
-	artistSkips: Record<string, number>;
+	/** each artist's songs skipped in this sitting (their identities: one song skipped twice is one) */
+	artistSkips: Record<string, string[]>;
 	artistLoves: Record<string, number>;
 	langLoves: Partial<Record<SongLang, number>>;
+	/** the mood: what was heard through (w > 0) and skipped (w < 0), where in the sound it sits; the latest first */
+	mood: MoodPoint[];
+}
+
+// ─── The mood (what they want to hear now, as sound) ─────────────────────
+
+/** A song's color as sound: energy, bass, brightness, punch, fullness (each 0–1). */
+export type Color = readonly [number, number, number, number, number];
+/** Something heard in this sitting: its color, and how it went (heard through > 0, skipped < 0). */
+export interface MoodPoint {
+	color: Color;
+	w: number;
+}
+
+/** A song's color, when its DNA has it (version 2). */
+export function colorOf(dna: ShuffleSong["dna"]): Color | null {
+	if (!dna || dna.bass === undefined || dna.brightness === undefined || dna.punch === undefined || dna.fullness === undefined) return null;
+	return [dna.energy, dna.bass, dna.brightness, dna.punch, dna.fullness];
+}
+
+/**
+ * Where a chat's songs sit, along each of the five: their middle and how far
+ * they spread. A chat of only loud songs still has a quieter end: the mood
+ * is read against the songs there are, not against all music.
+ */
+export interface SoundSpace {
+	mid: Color;
+	spread: Color;
+}
+
+/** The chat's sound space (four songs with a color at least). */
+export function spaceOf(colors: readonly Color[]): SoundSpace | null {
+	if (colors.length < 4) return null;
+	const mid = [0, 1, 2, 3, 4].map((i) => colors.reduce((s, c) => s + c[i]!, 0) / colors.length) as unknown as Color;
+	const spread = [0, 1, 2, 3, 4].map((i) => Math.max(0.08, Math.sqrt(colors.reduce((s, c) => s + (c[i]! - mid[i]!) ** 2, 0) / colors.length))) as unknown as Color;
+	return { mid, spread };
+}
+
+const place = (c: Color, space: SoundSpace): number[] => c.map((v, i) => (v - space.mid[i]!) / space.spread[i]!);
+const distance = (a: readonly number[], b: readonly number[]) => Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]!) ** 2, 0));
+/** how near counts as "like that" (in spreads of the chat's songs) */
+const MOOD_REACH = 1.1;
+/** each new listen: the ones before count this much less (a mood moves on) */
+const MOOD_FADE = 0.8;
+const MOOD_KEEP = 12;
+
+/**
+ * How much a listen says about the mood: heard through, yes; skipped at once,
+ * no (a skip near its end, hardly anything). `scale`: how much that song's
+ * skip is about the moment (1) or about the song (less: one they always skip).
+ */
+export function moodWeight(signal: Signal | null, scale = 1): number {
+	if (!signal) return 0;
+	return (signal.love - 1.4 * signal.neg) * scale;
+}
+
+/** The mood as it is: how much they would want a sound now (−1 … 1), and how sure that is (0 … 1). */
+export interface Mood {
+	like(color: Color): number;
+	sure: number;
+	/** where what they heard through sits (null: nothing heard through yet) */
+	center: number[] | null;
+	space: SoundSpace;
+}
+
+export function moodOf(points: readonly MoodPoint[], space: SoundSpace | null): Mood | null {
+	if (!space || points.length === 0) return null;
+	const placed = points.map((p) => ({ at: place(p.color, space), w: p.w }));
+	const total = placed.reduce((s, p) => s + Math.abs(p.w), 0);
+	const pos = placed.filter((p) => p.w > 0);
+	const posW = pos.reduce((s, p) => s + p.w, 0);
+	const center = posW > 0 ? [0, 1, 2, 3, 4].map((i) => pos.reduce((s, p) => s + p.w * p.at[i]!, 0) / posW) : null;
+	return {
+		// near what was heard through: toward 1; near what was skipped: toward −1; near neither: 0
+		// (how sure all of it is, is `sure`'s to say)
+		like: (color) => {
+			const at = place(color, space);
+			let signed = 0;
+			let near = 0;
+			for (const p of placed) {
+				const k = Math.exp(-(distance(at, p.at) ** 2) / (2 * MOOD_REACH * MOOD_REACH));
+				signed += p.w * k;
+				near += Math.abs(p.w) * k;
+			}
+			return signed / (near + 0.15);
+		},
+		sure: Math.tanh(total / 2.5),
+		center,
+		space,
+	};
+}
+
+/** What the mood was in sittings like this one: at a part of the day, on a device (null: on any). */
+export interface MoodMemory {
+	part: DayPart;
+	device: Device | null;
+	points: MoodPoint[];
+}
+
+/** a past listen counts half after this many days */
+const MOOD_MEMORY_HALF_DAYS = 30;
+
+/**
+ * The mood each part of the day had, on each device (and on any), from the
+ * listens of the last weeks: where what was heard through gathers, and where
+ * what was skipped does — two points each, as a new sitting's first guess
+ * (a guess: never as sure as what that sitting itself will show).
+ */
+export function moodMemoryOf(listens: readonly { color: Color; w: number; at: number; hour: number; device: Device }[], now: number): MoodMemory[] {
+	const groups = new Map<string, { part: DayPart; device: Device | null; items: { color: Color; w: number }[] }>();
+	for (const l of listens) {
+		if (l.w === 0) continue;
+		const age = Math.max(0, now - l.at) / DAY_MS;
+		const w = l.w * 0.5 ** (age / MOOD_MEMORY_HALF_DAYS);
+		const part = dayPartOf(l.hour);
+		for (const device of [l.device, null]) {
+			const key = `${part}|${device ?? "*"}`;
+			let g = groups.get(key);
+			if (!g) groups.set(key, (g = { part, device, items: [] }));
+			g.items.push({ color: l.color, w });
+		}
+	}
+	const out: MoodMemory[] = [];
+	for (const g of groups.values()) {
+		if (g.items.length < 3 || g.items.reduce((s, x) => s + Math.abs(x.w), 0) < 1.5) continue;
+		const points: MoodPoint[] = [];
+		for (const sign of [1, -1]) {
+			const side = g.items.filter((x) => Math.sign(x.w) === sign);
+			const total = side.reduce((s, x) => s + Math.abs(x.w), 0);
+			if (total < 0.3) continue;
+			const color = [0, 1, 2, 3, 4].map((i) => Math.round((side.reduce((s, x) => s + Math.abs(x.w) * x.color[i]!, 0) / total) * 100) / 100) as unknown as Color;
+			points.push({ color, w: Math.round(sign * 0.5 * Math.tanh(total / 4) * 100) / 100 });
+		}
+		if (points.length) out.push({ part: g.part, device: g.device, points });
+	}
+	return out;
+}
+
+/** The memory for this moment: this part of the day on this device, else on any. */
+export function moodMemoryFor(memories: readonly MoodMemory[], hour: number, device: Device): MoodPoint[] {
+	const part = dayPartOf(hour);
+	return (memories.find((m) => m.part === part && m.device === device) ?? memories.find((m) => m.part === part && m.device === null))?.points ?? [];
+}
+
+/** Two of the latest listens skipped at once: the mood just turned (what is shown ahead may follow it). */
+export const moodTurned = (s: Session): boolean => s.mood.length >= 2 && s.mood[0]!.w <= -0.85 && s.mood[1]!.w <= -0.85;
+
+/** What a song is for in the queue: going with the mood, a question to it ("this, today?"), or neither (no mood yet). */
+export type MoodRole = "mood" | "probe" | "plain";
+
+/**
+ * The roles of the queue's places (five): the surer the mood, the more go
+ * with it — one to four, never all five (one at least asks something else).
+ * Few songs to choose from (a small chat): no questions, the mood and the flow only.
+ */
+export function moodRoles(mood: Mood | null, slots: number, choices: number): MoodRole[] {
+	if (!mood || mood.sure < 0.15) return new Array<MoodRole>(slots).fill("plain");
+	const along = clamp(Math.round(1 + 3 * mood.sure), 1, 4);
+	return Array.from({ length: slots }, (_, i) => (i < along || choices < 6 ? "mood" : "probe"));
 }
 
 /** The moment a song is chosen in. */
@@ -133,6 +293,8 @@ export interface ShuffleContext {
 	meId: number | null;
 	/** songs mixed into each other (a DJ's way): how well they flow counts more */
 	mix?: boolean;
+	/** the mood, and what this place in the queue is for (none: no mood yet) */
+	mood?: { mood: Mood; role: MoodRole; away: readonly number[][] } | null;
 }
 
 /** Why a song was chosen, as the app tells it. */
@@ -203,19 +365,31 @@ const log = Math.log;
 /** A sitting ends after half an hour without music. */
 export const SESSION_GAP_MS = 30 * 60 * 1000;
 
-export function newSession(now: number): Session {
-	return { startedAt: now, lastAt: now, felt: [], artistSkips: {}, artistLoves: {}, langLoves: {} };
+/** A new sitting; `prior`: what the mood was in sittings like this one (it starts there, not sure of it). */
+export function newSession(now: number, prior: readonly MoodPoint[] = []): Session {
+	return { startedAt: now, lastAt: now, felt: [], artistSkips: {}, artistLoves: {}, langLoves: {}, mood: prior.map((p) => ({ color: p.color, w: clamp(p.w, -0.5, 0.5) })) };
 }
 
 /** The session after a listen (a new one when the last was long ago). */
-export function noteListen(s: Session, song: Pick<ShuffleSong, "artistKey" | "lang">, signal: Signal | null, now: number): Session {
-	const base = now - s.lastAt > SESSION_GAP_MS ? newSession(now) : s;
+export function noteListen(
+	s: Session,
+	song: Pick<ShuffleSong, "artistKey" | "lang"> & { key: string; color?: Color | null; moodScale?: number },
+	signal: Signal | null,
+	now: number,
+	prior: readonly MoodPoint[] = [],
+): Session {
+	const base = now - s.lastAt > SESSION_GAP_MS ? newSession(now, prior) : s;
 	const felt: Felt = !signal ? "meh" : signal.love >= 0.8 ? "love" : signal.neg >= 0.5 ? "skip" : "meh";
 	const next: Session = { ...base, lastAt: now, felt: [felt, ...base.felt].slice(0, 12), artistSkips: { ...base.artistSkips }, artistLoves: { ...base.artistLoves }, langLoves: { ...base.langLoves } };
 	const a = song.artistKey;
-	if (a && felt === "skip") next.artistSkips[a] = (next.artistSkips[a] ?? 0) + 1;
+	if (a && felt === "skip") {
+		const had = next.artistSkips[a] ?? [];
+		if (!had.includes(song.key)) next.artistSkips[a] = [...had, song.key];
+	}
 	if (a && felt === "love") next.artistLoves[a] = (next.artistLoves[a] ?? 0) + 1;
 	if (felt === "love") next.langLoves[song.lang] = (next.langLoves[song.lang] ?? 0) + 1;
+	const w = song.color ? moodWeight(signal, song.moodScale) : 0;
+	if (song.color && Math.abs(w) >= 0.05) next.mood = [{ color: song.color, w }, ...base.mood.map((p) => ({ ...p, w: p.w * MOOD_FADE }))].slice(0, MOOD_KEEP);
 	return next;
 }
 
@@ -377,16 +551,15 @@ export function scoreSong(
 		told.push([{ kind: "anniversary", years, senderId: song.senderId }, parts.anniversary]);
 	}
 
-	// this sitting: an artist skipped now waits; one loved now comes again; the language they are in
+	// this sitting, the artist: one song of theirs skipped says it was that song (the song
+	// itself waits: it is excluded); two different ones, the artist steps back a little.
+	// One heard through moves the artist only a touch: that too was mostly the song.
 	const ak = song.artistKey;
 	if (ak) {
-		const skips = Math.min(3, ctx.session.artistSkips[ak] ?? 0);
-		if (skips) parts.sessionSkips = skips * log(0.35);
+		const skipped = ctx.session.artistSkips[ak]?.length ?? 0;
+		if (skipped >= 2) parts.sessionSkips = log(skipped >= 3 ? 0.45 : 0.6);
 		const loves = Math.min(3, ctx.session.artistLoves[ak] ?? 0);
-		if (loves) {
-			parts.sessionLoves = loves * log(1.12);
-			if (loves >= 2) told.push([{ kind: "flow" }, parts.sessionLoves]);
-		}
+		if (loves) parts.sessionLoves = loves * log(1.04);
 	}
 	const langLoves = Object.values(ctx.session.langLoves).reduce((x, y) => x + (y ?? 0), 0);
 	if (langLoves >= 3) {
@@ -411,6 +584,26 @@ export function scoreSong(
 		if (ctx.mix && e > 0.8 && tf > 0.7 && k >= 0.85) {
 			parts.blend = log(1.35);
 			told.push([{ kind: "flow" }, parts.blend]);
+		}
+	}
+
+	// the mood: a song like what they want now comes; one like what they skipped waits. A
+	// question to the mood ("this, today?") goes far from what it holds — and from the other
+	// questions — but never back to what was just skipped.
+	const m = ctx.mood;
+	if (m && m.role !== "plain") {
+		const c = colorOf(song.dna);
+		if (!c) {
+			if (m.role === "mood") parts.mood = -0.3 * m.mood.sure;
+		} else {
+			const like = m.mood.like(c);
+			if (m.role === "mood") parts.mood = 2 * m.mood.sure * like;
+			else {
+				const at = place(c, m.mood.space);
+				const far = m.away.length ? Math.min(...m.away.map((p) => distance(at, p))) : 1.5;
+				parts.probe = 0.8 * log(1 + far);
+				parts.mood = 1.2 * m.mood.sure * Math.min(0, like);
+			}
 		}
 	}
 
@@ -476,18 +669,26 @@ export function planQueue(
 	ctx: ShuffleContext,
 	count: number,
 	rng: () => number = Math.random,
+	/** what each place is for (the mood's): the first of them is the first one planned here */
+	roles: readonly MoodRole[] = [],
+	mood: Mood | null = null,
 ): Scored[] {
 	const out: Scored[] = [];
 	const exclude = new Set(ctx.exclude);
 	let current = ctx.current;
 	let recent = [...ctx.recentArtists];
+	// the questions go far from the mood and from each other
+	const away: number[][] = mood?.center ? [mood.center] : [];
 	for (let i = 0; i < count; i++) {
 		if (current) exclude.add(identityOf(current));
-		const next = chooseNext(songs, tastes, artists, profile, { ...ctx, current, recentArtists: recent, exclude, firstOfDay: ctx.firstOfDay && i === 0 }, rng);
+		const role = (mood && roles[i]) || "plain";
+		const next = chooseNext(songs, tastes, artists, profile, { ...ctx, current, recentArtists: recent, exclude, firstOfDay: ctx.firstOfDay && i === 0, mood: mood ? { mood, role, away } : null }, rng);
 		if (!next) break;
 		out.push(next);
 		current = next.song;
 		recent = [next.song.artistKey ?? "", ...recent].slice(0, 6);
+		const c = role === "probe" && mood ? colorOf(next.song.dna) : null;
+		if (c && mood) away.push(place(c, mood.space));
 	}
 	return out;
 }

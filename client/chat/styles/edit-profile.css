@@ -117,7 +117,7 @@
 	border-top-color: rgba(255, 255, 255, 0.95);
 	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 	animation: rivo-spin 1s linear infinite;
-	z-index: 50;
+	z-index: var(--z-avatar-busy);
 }
 .edit-profile-avatar-btn {
 	padding: 0;

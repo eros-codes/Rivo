@@ -99,7 +99,7 @@
 	justify-content: center;
 	align-items: center;
 	margin: 0;
-	z-index: 10;
+	z-index: var(--z-raised);
 }
 .contact-detail-name div{
 	display: flex;

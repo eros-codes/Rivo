@@ -14,6 +14,7 @@ import { closeChat, closeMenu, forgetChat } from "./navigation";
 import * as realtime from "./realtime";
 import { refreshRowSoon } from "./sync";
 import { cancelUndo, withUndo } from "./undo";
+import { music } from "./music";
 import { tidyFormatted } from "../../../shared/format.ts";
 
 const OFFLINE = "No connection. Check your internet and try again.";
@@ -182,7 +183,10 @@ export function forwardSource(convId: number, m: LiveMessage): ForwardSource {
 /** Puts a reply into the chat's message box. */
 export function startReply(convId: number, message: LiveMessage): void {
 	closeMenu();
-	patchComposer(convId, { action: { kind: "reply", message } });
+	// a reply to the song playing: at the moment it is at (they can move it, or take it off)
+	const t = music.get().track;
+	const atMs = message.attachment?.kind === "audio" && t?.messageId === message.id ? Math.round(music.get().position) : null;
+	patchComposer(convId, { action: { kind: "reply", message, atMs } });
 }
 
 export function startEdit(convId: number, message: LiveMessage): void {

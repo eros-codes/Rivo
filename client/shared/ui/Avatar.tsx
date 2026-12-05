@@ -120,12 +120,12 @@ export const Avatar = memo(function Avatar({ name, picture, className, online = 
 	const [broken, setBroken] = useState<string | null>(null);
 	const onlineCls = online ? ` ${onlineClass}` : "";
 	if (src && broken !== src) {
-		return <img className={className + onlineCls} src={src} alt="" draggable={false} decoding="async" onError={() => setBroken(src)} />;
+		return <img className={`avatar ${className}${onlineCls}`} src={src} alt="" draggable={false} decoding="async" onError={() => setBroken(src)} />;
 	}
 	const display = name.trim();
 	const ch = deleted ? "" : (firstGrapheme(display) || "?").toUpperCase();
 	return (
-		<div className={`${className} initial-avatar initial-accent-${accentOf(display)}${deleted ? " deleted-account-avatar" : ""}${onlineCls}`} aria-hidden="true">
+		<div className={`avatar ${className} initial-avatar initial-accent-${accentOf(display)}${deleted ? " deleted-account-avatar" : ""}${onlineCls}`} aria-hidden="true">
 			{ch ? <Initial ch={ch} /> : null}
 		</div>
 	);

@@ -7,7 +7,7 @@
 // one song at a time, and only while the app is on screen.
 import type { LiveMessage } from "../../shared/api/types";
 import { musicApi } from "../../shared/api/endpoints";
-import { analyze } from "../../../shared/dna.ts";
+import { analyze, DNA_VERSION } from "../../../shared/dna.ts";
 import { videoAddress } from "./media";
 import { knownOf, learnDna } from "./listening";
 
@@ -35,11 +35,12 @@ const onMobileData = () => connection()?.type === "cellular";
 /** Lets the page breathe: the analysis goes on after whatever is waiting to happen. */
 const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
 
-/** Works out a song's DNA if nobody has (its key known, the connection and the file fit); quietly does nothing otherwise. */
+/** Works out a song's DNA if nobody has, or only an older version of it (its key known, the connection and the file fit); quietly does nothing otherwise. */
 export async function ensureDna(m: LiveMessage): Promise<void> {
 	const a = m.attachment;
 	const known = knownOf(m);
-	if (!a || busy || tried.has(a.id) || !known.songKey || known.dna || savingData() || onMobileData()) return;
+	// (one worked out by an older version is worked out again: the new one knows more)
+	if (!a || busy || tried.has(a.id) || !known.songKey || (known.dna && known.dna.version >= DNA_VERSION) || savingData() || onMobileData()) return;
 	if (a.size > MAX_BYTES || (a.meta.durationMs ?? 0) > maxMs() || document.visibilityState !== "visible") return;
 	const OfflineCtx = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
 	if (!OfflineCtx) return;

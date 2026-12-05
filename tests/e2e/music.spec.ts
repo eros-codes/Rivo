@@ -105,6 +105,43 @@ test("the open player: the song that comes next in the row, the order, shuffle",
 	expect(B.errors).toEqual([]);
 });
 
+test("shuffle's queue: three shown (it plans five); what is shown stays as it was when a song is done", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const [ann, ben] = await people("Ann", "Ben");
+	await connect(ann!, ben!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+	const colors = ["#1b2a6b", "#e0457b", "#2ec4b6", "#ffbf00"];
+	const titles = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"];
+	for (const [i, t] of titles.entries()) {
+		await A.page.click("button.attach-btn");
+		await A.page.locator("input[type=file][accept*='audio']").setInputFiles({ name: `${t}.mp3`, mimeType: "audio/mpeg", buffer: song(t, `Artist ${i}`, await art(colors)) });
+		await expect(A.page.locator(".attach-item .attach-song-cover")).toBeVisible();
+		await A.page.locator("button.send-btn").click();
+		await expect(B.page.locator(".chat-message .song-card", { hasText: t })).toBeVisible();
+	}
+	await B.page.locator(".chat-message .song-card", { hasText: "One" }).locator(".song-title").click();
+	const bar = B.page.locator(".chat-section .music-bar");
+	await bar.locator("button.music-open").click();
+	await bar.locator(".music-btn-main").click();
+	if ((await bar.locator(".music-shuffle").getAttribute("aria-pressed")) !== "true") await bar.locator(".music-shuffle").click();
+	await bar.locator(".music-queue-toggle").click();
+	const names = async () => (await bar.locator(".music-queue-row").allTextContents()).map((t) => titles.find((x) => t.includes(x)) ?? t);
+	await expect(bar.locator(".music-queue-row")).toHaveCount(3);
+	const before = await names();
+	// the next one plays: the two after it move up, unchanged; a new one comes in behind them
+	await bar.locator(".music-next").click();
+	await expect(bar.locator(".music-names .music-title")).toHaveText(before[0]!);
+	await bar.locator(".music-btn-main").click();
+	await expect(bar.locator(".music-queue-row")).toHaveCount(3);
+	const after = await names();
+	expect(after.slice(0, 2)).toEqual(before.slice(1, 3));
+	expect([before[0], ...before].includes(after[2]!)).toBe(false);
+	expect(B.errors).toEqual([]);
+});
+
 test("an iPhone's way (the song plays on its own; a silent copy, kept with it, is what the bars and the light listen to)", async ({ browser }) => {
 	const [ann, ben] = await people("Ann", "Ben");
 	await connect(ann!, ben!);
@@ -146,7 +183,7 @@ test("an iPhone's way (the song plays on its own; a silent copy, kept with it, i
 	expect(B.errors).toEqual([]);
 });
 
-test("smart shuffle: an old favorite comes back and says why; what plays is learnt; a private session records nothing; forgetting it all", async ({ browser }) => {
+test("smart shuffle: an old favorite comes back; what plays is learnt; a private session records nothing; forgetting it all", async ({ browser }) => {
 	const [ann, ben] = await people("Ann", "Ben");
 	await connect(ann!, ben!);
 	const A = await open(browser, ann!);
@@ -192,7 +229,7 @@ test("smart shuffle: an old favorite comes back and says why; what plays is lear
 	await B.page.reload();
 	await openChat(B.page, "Ann");
 
-	// shuffle on: it comes next, and the row says why
+	// shuffle on: it comes next (shuffle keeps its reasons to itself)
 	await B.page.locator(".chat-message .song-card", { hasText: "Night Drive" }).locator(".song-title").click();
 	const bar = B.page.locator(".chat-section .music-bar");
 	await bar.locator("button.music-open").click();
@@ -201,7 +238,7 @@ test("smart shuffle: an old favorite comes back and says why; what plays is lear
 	if ((await bar.locator(".music-shuffle").getAttribute("aria-pressed")) !== "true") await bar.locator(".music-shuffle").click();
 	const next = bar.locator(".music-next");
 	await expect(next).toContainText("Old Love by Velvet Rooms");
-	await expect(next.locator(".music-next-why")).toHaveText(/Haven't heard it in 4 weeks/);
+	await expect(next.locator(".music-next-why")).toHaveCount(0);
 	await B.page.waitForTimeout(600);
 	await shot(B.page, "music-why");
 
@@ -420,8 +457,9 @@ test("phase 3: the song's colors, a heart, a group's favorite, the part they lov
 	};
 	// (each listen its own moment: the server keeps a listen, its start and session, once)
 	let moment = 0;
+	const since = Date.now();
 	const heard = (attachmentId: number, over: Partial<ListenInput> = {}): ListenInput => {
-		const now = new Date(Date.now() - ++moment);
+		const now = new Date(since - 1000 * ++moment);
 		return { attachmentId, startedAt: now.toISOString(), listenedMs: 4000, durationMs: 4000, endMs: 4000, outcome: "complete", hour: now.getHours(), weekday: now.getDay(), month: now.getMonth(), device: "computer", attention: "watching", sessionId: "past-session", firstOfDay: false, seeks: [], shuffle: false, ...over };
 	};
 	for (const u of [ann!, ben!]) expect((await u.post<"POST /api/music/listens">("/api/music/listens", { events: [heard(idOf("Golden Hour"))] })).data.accepted).toBe(1);
@@ -450,10 +488,11 @@ test("phase 3: the song's colors, a heart, a group's favorite, the part they lov
 	await expect(heart).toHaveAttribute("aria-pressed", "true");
 	await expect.poll(async () => (await ben!.get<"GET /api/music/taste">(`/api/music/taste?conversationId=${group}`)).data.tastes.some((t) => t.loved), { timeout: 5000 }).toBe(true);
 
-	// the queue: the next ones down the chat; Golden Hour, a favorite here (two heard it through)
+	// the queue: the next three down the chat (of four); Golden Hour, a favorite here (two heard it through)
 	await bar.locator(".music-queue-toggle").click();
 	const rows = bar.locator(".music-queue-row");
-	await expect(rows).toHaveCount(4);
+	await expect(rows).toHaveCount(3);
+	await expect(bar.locator(".music-queue")).not.toContainText(long);
 	await expect(rows.nth(0)).toContainText("Golden Hour");
 	await expect(rows.nth(0).locator(".music-crowd")).toHaveText("🔥2");
 	await B.page.waitForTimeout(1200);
@@ -463,6 +502,7 @@ test("phase 3: the song's colors, a heart, a group's favorite, the part they lov
 	await rows.filter({ hasText: "Deep Water" }).locator(".music-queue-x").click();
 	await expect(rows).toHaveCount(3);
 	await expect(bar.locator(".music-queue")).not.toContainText("Deep Water");
+	await expect(rows.nth(2)).toContainText(long);
 	await expect.poll(async () => (await ben!.get<"GET /api/music/summary">("/api/music/summary")).data.listens, { timeout: 8000 }).toBeGreaterThanOrEqual(5);
 
 	// moved: the last one dragged to the top comes next
@@ -500,4 +540,80 @@ test("phase 3: the song's colors, a heart, a group's favorite, the part they lov
 	await B.page.waitForTimeout(800);
 	await shot(B.page, "music-favorite");
 	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("a part of a song: cut on its beats, sent here and to someone else (an ordinary bubble, the cover the play button, Full song from its start); a reply at a moment", async ({ browser }) => {
+	test.setTimeout(120_000);
+	const [ann, ben, cara] = await people("Ann", "Ben", "Cara");
+	await connect(ann!, ben!);
+	await connect(ben!, cara!);
+	const A = await open(browser, ann!);
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+	const title = `Pulse ${Date.now().toString(36)}`;
+	await A.page.click("button.attach-btn");
+	await A.page.locator("input[type=file][accept*='audio']").setInputFiles({ name: `${title}.wav`, mimeType: "audio/wav", buffer: clickWav(120, 24, 0, 0) });
+	await expect(A.page.locator(".attach-item").first()).toBeVisible();
+	await A.page.locator("button.send-btn").click();
+	const songCard = B.page.locator(".chat-message .song-card", { hasText: title });
+	await expect(songCard).toBeVisible();
+
+	// Ben: Send a Part → the window on the song (a part of it: at most 30 s, at least 5)
+	await songCard.click({ button: "right" });
+	await B.page.locator(".message-menu li", { hasText: "Send a Part" }).click();
+	const dialog = B.page.locator("dialog.clip-dialog[open]");
+	await expect(dialog).toBeVisible();
+	await expect(dialog.locator(".clip-dialog-title")).toHaveText(title);
+	await expect(dialog.locator(".clip-dialog-sub")).toContainText(/\d+ seconds/);
+	// the end handle moved back a step at a time (the keyboard), five seconds at the least
+	for (let i = 0; i < 80; i++) await dialog.locator(".clip-handle.end").press("ArrowLeft");
+	await expect(dialog.locator(".clip-dialog-sub")).toContainText("5 seconds");
+	await shot(B.page, "clip-dialog");
+	await dialog.locator(".clip-note").fill("this part");
+	await dialog.locator(".clip-send").click();
+	await expect(dialog).toHaveCount(0);
+
+	// here: an ordinary bubble (no song background), the part's range, the note, Full song
+	const mine = B.page.locator(".chat-message.outgoing", { has: B.page.locator(".clip-card") });
+	await expect(mine).toBeVisible();
+	await expect(mine.locator(".clip-range")).toHaveText(/^\d+:\d\d – \d+:\d\d$/);
+	await expect(mine).toContainText("this part");
+	await expect(mine.locator(".song-bg")).toHaveCount(0);
+	const theirs = A.page.locator(".chat-message.incoming", { has: A.page.locator(".clip-card") });
+	await expect(theirs).toBeVisible();
+	await expect(theirs.locator(".chat-forwarded-label")).toHaveCount(0);
+	// Ann plays the part: the ring fills; then the whole song from where the part starts
+	await theirs.locator(".clip-cover").click();
+	await expect(theirs.locator(".clip-cover")).toHaveAttribute("aria-label", "Pause the part");
+	await expect(theirs.locator(".clip-card")).toHaveClass(/started/);
+	await shot(A.page, "clip-playing");
+	await theirs.locator(".clip-full").click();
+	const bar = A.page.locator(".chat-section .music-bar");
+	await expect(bar).toBeVisible();
+	await expect(theirs.locator(".clip-cover")).toHaveAttribute("aria-label", "Play the part");
+
+	// to someone else: Cara gets it as Ben's own message
+	await songCard.click({ button: "right" });
+	await B.page.locator(".message-menu li", { hasText: "Send a Part" }).click();
+	await dialog.locator(".clip-send-to").click();
+	await dialog.locator(".forwarded-contact-card", { hasText: "Cara" }).click();
+	await expect(dialog).toHaveCount(0);
+	const C = await open(browser, cara!);
+	await openChat(C.page, "Ben");
+	await expect(C.page.locator(".chat-message.incoming .clip-card")).toBeVisible();
+	await expect(C.page.locator(".chat-message.incoming .clip-title")).toHaveText(title);
+
+	// a reply at a moment: Ben plays the song, replies to it while it plays — at that moment
+	await songCard.locator(".song-title").click();
+	await B.page.waitForTimeout(1500);
+	await songCard.click({ button: "right" });
+	await B.page.locator(".message-menu li", { hasText: /^Reply$/ }).click();
+	await expect(B.page.locator(".reply-moment-label")).toHaveText(/^at \d+:\d\d$/);
+	await B.page.locator(".message-input").click();
+	await B.page.keyboard.type("this second");
+	await B.page.keyboard.press("Enter");
+	const quote = A.page.locator(".chat-message", { hasText: "this second" }).locator(".chat-reply-at");
+	await expect(quote).toHaveText(/^at \d+:\d\d$/);
+	expect([...A.errors, ...B.errors, ...C.errors]).toEqual([]);
 });

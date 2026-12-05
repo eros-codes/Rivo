@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from "react-dom";
 import type { ContactRow, LiveMessage } from "../../../shared/api/types";
 import { Icons } from "../../../shared/ui/icons";
+import { openClip } from "../../services/clips";
 import { copyText, deleteMessages, forwardSource, react, startEdit, startReply, togglePin } from "../../services/actions";
 import { closeMenu, openDialog, startSelection } from "../../services/navigation";
 import { saveFileWithToast } from "../../services/media";
@@ -138,7 +139,7 @@ export function MessageMenu({
 		lifted.current = bubble;
 		liftPx.current = lift;
 		bubble.style.transition = `transform ${MENU_MS}ms ${EASE}`;
-		bubble.style.zIndex = "500";
+		bubble.style.zIndex = "var(--z-dimming)";
 		bubble.style.transform = lift ? `translateY(-${lift}px)` : "";
 		// (placed and painted see-through first, then everything fades in together)
 		let frame = 0;
@@ -242,6 +243,8 @@ export function MessageMenu({
 			const t = music.get().track;
 			const playing = !!t && t.conversationId === convId;
 			if (t?.messageId !== message.id) items.push({ key: "playnext", label: playing ? "Play Next" : "Play", icon: playing ? <Icons.PlayNext /> : <Icons.Play />, onClick: run(() => queueNext(message, meId)) });
+			// a part of it, as its own message (here, or to someone else)
+			items.push({ key: "clip", label: "Send a Part", icon: <Icons.Music />, onClick: run(() => openClip(message)) });
 		}
 		if (message.text) items.push({ key: "copy", label: "Copy", icon: <Icons.Copy />, onClick: run(() => void copyText(plainText(message.text ?? "", { hideSpoilers: false }))) });
 		// a one-time file is only opened (and only by tapping it)

@@ -220,6 +220,9 @@ test("blocking from the chat's own menu changes what the blocked person sees at 
 	const sa = await a.socket().ready;
 	const sb = await b.socket().ready;
 	await sleep(300);
+	// only what the block says: a row sent before it (her coming online, her privacy change —
+	// late on a slow machine) is not the answer
+	for (const e of sb.events) e.used = true;
 	const mine = (await contacts(a)).find((c) => c.conversationId === conv(row))!;
 	assert.equal((await a.patch(`/api/contacts/${mine.id}`, { isBlocked: true })).status, 200);
 	const told = await sb.waitFor("contact:upsert", (r) => r.conversationId === conv(row), 3000).catch(() => null);

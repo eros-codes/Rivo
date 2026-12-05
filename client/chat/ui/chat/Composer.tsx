@@ -387,6 +387,7 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 		if (!stripMarks(c.draft).trim()) return;
 		const ok = sendText(convId, c.draft, {
 			replyTo: c.action?.kind === "reply" ? c.action.message : null,
+			replyAtMs: c.action?.kind === "reply" ? (c.action.atMs ?? null) : null,
 			isOneTime: c.mode === "one-time",
 			scheduledFor: c.mode === "time-capsule" ? c.scheduledFor : null,
 		});
@@ -435,6 +436,13 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	useEffect(() => () => endPress(), []);
 
 	let preview: { name: string; text: string } | null = null;
+	// a reply to a song: the moment of it (dragged along the song; taken off with its ×)
+	const replySong = action?.kind === "reply" && action.message.attachment?.kind === "audio" ? action.message.attachment : null;
+	const replyAt = action?.kind === "reply" ? (action.atMs ?? null) : null;
+	const setReplyAt = (ms: number | null) => {
+		const a = getComposer(convId).action;
+		if (a?.kind === "reply") patchComposer(convId, { action: { ...a, atMs: ms } });
+	};
 	if (action?.kind === "edit") preview = { name: "Edit", text: oneLine(plainText(action.message.text ?? "")) };
 	else if (action?.kind === "reply") {
 		const mine = action.message.senderId === session.get().me?.id || row.isSaved;
@@ -449,7 +457,7 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const dropTarget = dropping ? document.querySelector(".chat-section") : null;
 
 	return (
-		<div ref={refCallback} className="chat-send-message" style={popup ? { zIndex: 501 } : undefined}>
+		<div ref={refCallback} className="chat-send-message" style={popup ? { zIndex: "var(--z-over-dimming)" } : undefined}>
 			{popup && <div className="send-mode-overlay" onClick={() => setPopup(false)} />}
 			{dropTarget &&
 				createPortal(
@@ -534,6 +542,32 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 					<button type="button" className="cancel-edit-btn" aria-label="Cancel" onClick={cancelAction}>
 						<Icons.CloseThin />
 					</button>
+					{replySong && (
+						<span className="reply-moment">
+							{replyAt !== null ? (
+								<>
+									<span className="reply-moment-label">at {clockDuration(replyAt)}</span>
+									<input
+										type="range"
+										className="reply-moment-scrub"
+										aria-label="The moment of the song"
+										min={0}
+										max={Math.max(1000, replySong.meta.durationMs ?? 0)}
+										step={250}
+										value={replyAt}
+										onChange={(e) => setReplyAt(Number(e.currentTarget.value))}
+									/>
+									<button type="button" className="reply-moment-off" aria-label="Not at a moment" onClick={() => setReplyAt(null)}>
+										<Icons.CloseThin />
+									</button>
+								</>
+							) : (
+								<button type="button" className="reply-moment-on" onClick={() => setReplyAt(0)}>
+									At a moment…
+								</button>
+							)}
+						</span>
+					)}
 				</div>
 			)}
 			{people.length > 0 && (

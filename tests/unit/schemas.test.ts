@@ -34,7 +34,7 @@ test("ids: whole numbers 1…2³¹−1, as numbers or digits; nothing else reach
 
 test("a new message: trimmed and checked", () => {
 	const m = accepted(check(SendMessage, { conversationId: "7", text: "  hi  ", clientId: "abcdefgh" }));
-	assert.deepEqual(m, { conversationId: 7, forwardOf: null, attachmentId: null, attachmentIds: [], text: "hi", isOneTime: false, isTimeCapsule: false, clientId: "abcdefgh", replyToId: null, scheduledFor: null });
+	assert.deepEqual(m, { conversationId: 7, forwardOf: null, attachmentId: null, attachmentIds: [], text: "hi", isOneTime: false, isTimeCapsule: false, clientId: "abcdefgh", replyToId: null, scheduledFor: null, clip: null, replyAtMs: null });
 	// a quote of "" is no quote; nothing that is not a flag counts as one
 	assert.equal(accepted(check(SendMessage, { conversationId: 7, text: "x", replyToId: "" })).replyToId, null);
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", isOneTime: "yes" }), "Invalid data");
@@ -53,6 +53,14 @@ test("a new message: trimmed and checked", () => {
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", clientId: "bad id!" }), "Invalid clientId");
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", replyToId: "abc" }), "Invalid replyToId");
 	assert.equal(refusal(SendMessage, "not an object"), "Invalid data");
+	// a part of a song: with the song it is of, 5 to 30 seconds; a moment: of a song replied to
+	assert.deepEqual(accepted(check(SendMessage, { conversationId: 7, text: "", forwardOf: 9, clip: { startMs: 1000, endMs: 31_000 } })).clip, { startMs: 1000, endMs: 31_000 });
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", clip: { startMs: 0, endMs: 10_000 } }), "Invalid clip");
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "", forwardOf: 9, clip: { startMs: 0, endMs: 31_000 } }), "Invalid clip");
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "", forwardOf: 9, clip: { startMs: 0, endMs: 4_000 } }), "Invalid clip");
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "", forwardOf: 9, clip: { startMs: -1, endMs: 9_000 } }), "Invalid clip");
+	assert.equal(accepted(check(SendMessage, { conversationId: 7, text: "x", replyToId: 3, replyAtMs: 83_000 })).replyAtMs, 83_000);
+	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", replyAtMs: 83_000 }), "Invalid replyAtMs");
 	// a name the schema does not know is dropped, not read (the first version's clientMessageId)
 	assert.equal(accepted(check(SendMessage, { conversationId: 7, text: "x", clientMessageId: "abcdefgh" })).clientId, null);
 	assert.equal("clientMessageId" in accepted(check(SendMessage, { conversationId: 7, text: "x", clientMessageId: "abcdefgh" })), false);

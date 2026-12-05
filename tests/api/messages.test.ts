@@ -312,8 +312,11 @@ test("time capsule: hidden until due, opened with the full message", async () =>
 	assert.equal(preview.text, null);
 	assert.equal(preview.isLocked, true);
 	assert.equal((await b.get<"GET /api/messages/search">(`/api/messages/search?q=secret`)).data.results.length, 0);
-	await a.db("message", "update", { where: { id: sent.message.id }, data: { scheduledFor: new Date(Date.now() - 1000).toISOString() } });
-	const opened = await sb.waitFor("message:capsule:opened", undefined, 40_000);
+	// due long ago: the job opens the oldest first, a batch at a time, and capsules other tests left
+	// behind (their servers run no job) must not stand in front of it
+	await a.db("message", "update", { where: { id: sent.message.id }, data: { scheduledFor: new Date(0).toISOString() } });
+	// (the job runs every 30 s: within two of its runs, even on a busy machine)
+	const opened = await sb.waitFor("message:capsule:opened", undefined, 70_000);
 	assert.equal(opened.text, "future secret");
 	assert.equal(live(opened.message).isLocked, false);
 	assert.ok(live(opened.message).openedAt);

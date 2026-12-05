@@ -13,6 +13,16 @@ import { isRevealed, markRevealed } from "../../services/capsules";
 import type { BubbleData } from "./bubbleData";
 import { openPerson } from "../../services/navigation";
 import { MessageMedia, playSongOf } from "./MessageMedia";
+import { clockDuration } from "./VoicePlayer";
+import { ClipFull } from "./ClipCard";
+import { playSongAt } from "../../services/music";
+import { chats } from "../../state/stores";
+
+/** A reply at a moment of a song: the song, from there (when it is loaded here). */
+function playQuotedMoment(convId: number, songId: number, ms: number, meId: number | null): void {
+	const m = chats.get()[convId]?.messages.find((x) => x.id === songId);
+	if (m?.attachment?.kind === "audio") void playSongAt(m, meId, ms);
+}
 
 const LONG_PRESS_MS = 500;
 const SWIPE_REPLY_PX = 100;
@@ -413,7 +423,9 @@ export const MessageBubble = memo(function MessageBubble({
 					onClick={(e) => {
 						if (selecting) return;
 						e.stopPropagation();
-						if (data.reply) handlers.onQuote(data.reply.id);
+						if (!data.reply) return;
+						handlers.onQuote(data.reply.id);
+						if (data.reply.atMs !== null) playQuotedMoment(data.conversationId, data.reply.id, data.reply.atMs, meId);
 					}}
 					onKeyDown={(e) => {
 						if (!interactive || selecting || (e.key !== "Enter" && e.key !== " ")) return;
@@ -422,7 +434,10 @@ export const MessageBubble = memo(function MessageBubble({
 						if (data.reply) handlers.onQuote(data.reply.id);
 					}}
 				>
-					<span className="chat-reply-sender">{data.reply.label}</span>
+					<span className="chat-reply-sender">
+						{data.reply.label}
+						{data.reply.atMs !== null && <span className="chat-reply-at">at {clockDuration(data.reply.atMs)}</span>}
+					</span>
 					<span className="chat-reply-text" dir="auto">
 						{data.reply.text}
 					</span>
@@ -448,6 +463,8 @@ export const MessageBubble = memo(function MessageBubble({
 					{hasMedia && <MessageMedia data={data} passive={passive} />}
 					{/* (a file without a caption has no text under it) */}
 					{(!hasMedia || !!data.text) && <MessageText text={data.text ?? ""} plain={passive} className={hasMedia ? "media-caption" : undefined} />}
+					{/* a part of a song: under its note, the whole song from there */}
+					{data.clip && data.attachment?.kind === "audio" && <ClipFull data={data} clip={data.clip} passive={passive} />}
 				</>
 			)}
 			{data.signature && (

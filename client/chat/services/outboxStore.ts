@@ -60,6 +60,8 @@ export function restoreOutbox(userId: number): void {
 				batchId: null,
 				...(filesOf(item) ? { files: filesOf(item)! } : {}),
 				...(typeof item.forwardKind === "string" ? { forwardKind: item.forwardKind } : {}),
+				...(item.clip && Number.isInteger(item.clip.startMs) && Number.isInteger(item.clip.endMs) ? { clip: { startMs: item.clip.startMs, endMs: item.clip.endMs } } : {}),
+				...(Number.isInteger(item.replyAtMs) ? { replyAtMs: item.replyAtMs } : {}),
 			};
 		}
 		outbox.set((s) => ({ ...byId, ...s }));

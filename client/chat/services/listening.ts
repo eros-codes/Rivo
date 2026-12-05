@@ -12,7 +12,27 @@ import { createStore } from "../../shared/lib/store";
 import { session as signedIn } from "../state/stores";
 import { decay, langOf, SHORT_HALF_DAYS, signalOf, type Attention, type ListenInput, type ListenOutcome } from "../../../shared/listening.ts";
 import type { SongDna } from "../../../shared/dna.ts";
-import { identityOf, newSession, noteListen, planQueue, SESSION_GAP_MS, type ArtistTaste, type Scored, type Session, type ShuffleSong, type SongTaste } from "../../../shared/shuffle.ts";
+import {
+	colorOf,
+	identityOf,
+	moodMemoryFor,
+	moodOf,
+	moodRoles,
+	moodTurned,
+	newSession,
+	noteListen,
+	planQueue,
+	SESSION_GAP_MS,
+	spaceOf,
+	type ArtistTaste,
+	type Color,
+	type MoodMemory,
+	type MoodPoint,
+	type Scored,
+	type Session,
+	type ShuffleSong,
+	type SongTaste,
+} from "../../../shared/shuffle.ts";
 
 // ─── Settings: a private session ──────────────────────────────────────────
 
@@ -52,6 +72,8 @@ interface Learnt {
 	favorites: Map<string, number>;
 	/** a group's songs heard through by several of its people: how many, by attachment */
 	chatLoves: Map<number, number>;
+	/** the mood each part of the day had lately, on each device */
+	moods: MoodMemory[];
 }
 /** What was learnt, for the chat whose songs are playing (null: not loaded yet). */
 export const learnt = createStore<Learnt | null>(null);
@@ -76,6 +98,7 @@ export async function loadLearnt(convId: number): Promise<boolean> {
 			dna: new Map(t.dna.map((x) => [x.songKey, x.dna])),
 			favorites: new Map(t.favorites.map((x) => [x.songKey, x.ms])),
 			chatLoves: new Map(t.chatLoves.map((x) => [x.attachmentId, x.listeners])),
+			moods: t.moods ?? [],
 		});
 		return true;
 	} catch {
@@ -231,7 +254,7 @@ export function beginListen(m: LiveMessage, { shuffle, introSkippedTo = null }: 
 	}
 	const now = Date.now();
 	if (now - sitting.lastAt > SESSION_GAP_MS) {
-		sitting = newSession(now);
+		sitting = newSession(now, moodPrior());
 		sittingId = newId();
 		skippedNow = new Set();
 		recentArtists = [];
@@ -324,9 +347,12 @@ export function endListen(ended: ListenOutcome): void {
 		introSeekMs: c.introSeekMs,
 	};
 	const signal = signalOf(e);
-	const named = learnt.get()?.byAttachment.get(c.attachmentId);
+	const l = learnt.get();
+	const named = l?.byAttachment.get(c.attachmentId);
 	const lang = named?.lang ?? "other";
-	sitting = noteListen(sitting, { artistKey: named?.artistKey || null, lang }, signal, Date.now());
+	const color = named ? colorOf(l?.dna.get(named.songKey) ?? null) : null;
+	const taste = named ? l?.tastes.get(named.songKey) : undefined;
+	sitting = noteListen(sittingNow(Date.now()), { artistKey: named?.artistKey || null, lang, key: named?.songKey ?? `#${c.messageId}`, color, moodScale: moodScaleOf(taste) }, signal, Date.now(), moodPrior());
 	if (outcome === "next" && signal && signal.neg >= 0.5) skippedNow.add(named?.songKey ?? `#${c.messageId}`);
 	queue(e);
 }
@@ -465,7 +491,41 @@ export async function forgetListening(): Promise<void> {
 	sitting = newSession(Date.now());
 	skippedNow = new Set();
 	recentArtists = [];
-	learnt.set((l) => (l ? { ...l, tastes: new Map(), artists: new Map(), profile: null, favorites: new Map() } : l));
+	learnt.set((l) => (l ? { ...l, tastes: new Map(), artists: new Map(), profile: null, favorites: new Map(), moods: [] } : l));
+}
+
+// ─── The mood ─────────────────────────────────────────────────────────────
+
+/**
+ * How much a skip of this song says about the moment rather than the song:
+ * one they always skip says little (it is the song); any other, all of it —
+ * one they have loved for long most of all, but its love is not touched by
+ * a skip on a day it did not fit (the server's side of it: songAfter).
+ */
+function moodScaleOf(t: SongTaste | undefined): number {
+	if (t && t.skips >= 3 && t.neg > 2 * t.pos) return 0.3;
+	return 1;
+}
+
+/** What the mood was in sittings like this one (the same part of the day, the same device): where a new sitting starts. */
+function moodPrior(): MoodPoint[] {
+	return moodMemoryFor(learnt.get()?.moods ?? [], new Date().getHours(), deviceNow());
+}
+
+/**
+ * The sitting as it is now: a new one after half an hour without music; one
+ * nothing has happened in yet starts from the mood of sittings like it (known
+ * once the chat's memories arrive, which may be after it began).
+ */
+function sittingNow(now: number): Session {
+	if (now - sitting.lastAt > SESSION_GAP_MS) return newSession(now, moodPrior());
+	if (!sitting.felt.length && !sitting.mood.length) sitting = { ...sitting, mood: newSession(now, moodPrior()).mood };
+	return sitting;
+}
+
+/** The mood just turned: two songs in a row skipped at once (what is shown ahead may follow it). */
+export function moodTurnedNow(): boolean {
+	return Date.now() - sitting.lastAt <= SESSION_GAP_MS && moodTurned(sitting);
 }
 
 // ─── Choosing the next song ───────────────────────────────────────────────
@@ -494,7 +554,12 @@ function shuffleSongOf(m: LiveMessage, l: Learnt | null): ShuffleSong {
  * in this sitting left out; `after`: the song they come after (the last one
  * put in the queue by hand, else the one playing).
  */
-export function planFor(songs: readonly LiveMessage[], playing: LiveMessage | null, heard: ReadonlySet<number>, { expanded, mix, count, after = playing }: { expanded: boolean; mix: boolean; count: number; after?: LiveMessage | null }): Scored[] {
+export function planFor(
+	songs: readonly LiveMessage[],
+	playing: LiveMessage | null,
+	heard: ReadonlySet<number>,
+	{ expanded, mix, count, after = playing, slot = 0, places = 5 }: { expanded: boolean; mix: boolean; count: number; after?: LiveMessage | null; slot?: number; places?: number },
+): Scored[] {
 	const l = learnt.get();
 	const list = songs.filter((m) => m.attachment).map((m) => shuffleSongOf(m, l));
 	const exclude = new Set<string>(skippedNow);
@@ -503,6 +568,12 @@ export function planFor(songs: readonly LiveMessage[], playing: LiveMessage | nu
 	if (playing?.attachment) exclude.add(identityOf(shuffleSongOf(playing, l)));
 	const cur = after?.attachment ? shuffleSongOf(after, l) : null;
 	if (count <= 0) return [];
+	const session = sittingNow(Date.now());
+	// the mood, read against the sound of this chat's songs; what each place ahead is for
+	const space = spaceOf(list.map((s) => colorOf(s.dna)).filter((c): c is Color => c !== null));
+	const mood = moodOf(session.mood, space);
+	const choices = list.filter((s) => !exclude.has(identityOf(s))).length;
+	const roles = moodRoles(mood, places, choices).slice(slot, slot + count);
 	return planQueue(list, l?.tastes ?? new Map(), l?.artists ?? new Map(), l?.profile ?? null, {
 		now: now.getTime(),
 		hour: now.getHours(),
@@ -515,9 +586,9 @@ export function planFor(songs: readonly LiveMessage[], playing: LiveMessage | nu
 		firstOfDay: current?.firstOfDay ?? wouldBeFirstToday(),
 		current: cur,
 		recentArtists: cur?.artistKey ? [cur.artistKey, ...recentArtists.filter((x, i) => i > 0 || x !== cur.artistKey)] : recentArtists,
-		session: Date.now() - sitting.lastAt > SESSION_GAP_MS ? newSession(Date.now()) : sitting,
+		session,
 		exclude,
 		meId: signedIn.get().me?.id ?? null,
 		mix,
-	}, count);
+	}, count, Math.random, roles, mood);
 }

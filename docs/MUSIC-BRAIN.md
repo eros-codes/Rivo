@@ -4,8 +4,9 @@ Shuffle in Rivo knows the person listening. It learns from what they play — no
 say, and never from their messages — and chooses the next song of the chat the way a friend who
 knows their taste would: the old favorite they have not heard in weeks, their evening song in the
 evening, the song a friend sent exactly a year ago today, never the same artist twice in a row,
-nothing new while they are restless. When it chooses, it says why, under "Next" in the open
-player.
+nothing new while they are restless. It keeps its reasons to itself (the reasons below are
+kept in the code, for the tests and for curiosity, and never shown): only what the listener did
+— "Added by you", "Moved by you" — is told.
 
 Phase 1: what is recorded, what it teaches, how a song is chosen. Phase 2: each song's own
 "DNA" (tempo, energy, key, loudness, where its music starts and ends), every song as loud as the
@@ -110,14 +111,17 @@ chance on top (Gumbel noise), so it is never predictable and never random.
 - **The chat's own memories** — a song sent in the last three days and not heard yet; a song
   sent on this day a year (or years) ago.
 - **The start of the day** — songs that were often the first of their day, early in it.
-- **This sitting** — an artist skipped now waits (×0.35 a skip); an artist loved now comes
-  again; the language they are in stays.
+- **This sitting** — one song of an artist skipped says it was that song (the song itself waits
+  for the next sitting), not the artist: only two different songs of theirs skipped make the
+  artist step back a little (×0.6; three or more ×0.45). A song heard through moves its artist
+  only a touch (×1.04 each, three at most). The language they are in stays.
+- **The mood** — see "Phase 4" below.
 - **Never the same artist twice in a row** (×0.05), not too often (×0.5 within three songs).
 
-## Why it is this song
+## Why it is this song (kept, not shown)
 
-The strongest part a person would notice (at least a quarter of a log unit) is told under "Next"
-with a ✦: "Haven't heard it in 4 weeks", "You used to love this", "On repeat lately", "One of
+The strongest part a person would notice (at least a quarter of a log unit) is the song's reason
+(`Scored.reason`). It used to be told under "Next"; it is no longer shown. The reasons: "Haven't heard it in 4 weeks", "You used to love this", "On repeat lately", "One of
 your favorites", "Your evening song", "You play this on Fridays", "You loved this around this
 time", "Ann sent this a year ago today", "New from Ann", "How you start your day", "Keeps the
 mood going", "Because you like Adele", "Something new for you".
@@ -225,15 +229,88 @@ What the listener sees, and three more things shuffle learns from.
   (or played again) by two of its people or more shows how many — "🔥 5" — never who. Shuffle plays
   it a little more readily (more when the listener has not heard it yet: "5 people here played it
   through").
-- **The queue** (the queue button under the controls): the next five songs, each with its cover
-  and why. With shuffle, the queue is planned ahead (`planQueue`: each song chosen as if the ones
-  before it had played — never the same artist twice in a row while anyone else is left) and
-  stays as it is while it plays down; it is planned again when something new was learnt (Mix,
-  what the server taught) or another song was picked. Dragged by its handle, a song moves (it,
+- **The queue** (the queue button under the controls): the next three songs (more when more were
+  put there by hand), each with its cover. With shuffle, five are planned ahead (`planQueue`:
+  each song chosen as if the ones before it had played — never the same artist twice in a row
+  while anyone else is left). The three shown stay as they are while it plays down; the two past
+  them are shuffle's own: planned again after every song, from what it taught, unseen. All but
+  the next one (loaded already) are planned again when the chat's memories first arrive, when Mix
+  changes, or when the mood turns (two songs skipped at once in a row): then a song coming into
+  the shown three comes in softly. Another song picked by hand: planned again from it. Dragged by its handle, a song moves (it,
   and what is before it, are then theirs: "Moved by you"). Swiped away (or ×), it is passed over
   in this round and shuffle hears a small "not now" (`dismiss`: a miss of 0.3 when shuffle chose
   it, 0.15 when not; it waits for the next sitting). **Play Next** in a song's menu puts it right
   after the playing one ("Added by you"); with nothing of that chat playing, it plays now.
+
+## Phase 4: the mood (what they want to hear now, as sound)
+
+### A song's color (`shared/dna.ts`: `timbre`, DNA version 2)
+
+With its DNA, each song gets four numbers, 0–1, read from the middle of it (as its tempo is):
+
+| | what it is |
+|---|---|
+| `bass` | the share of its power below 150 Hz (0.6 of it is "all bass") |
+| `brightness` | its spectral centroid, 300 Hz (0) to 3 kHz (1), on a log scale |
+| `punch` | how far the loud tenth of its low end rises over its usual level (0–18 dB), counted only as far as there is bass to hit with: kicks hit, a held bass note does not |
+| `fullness` | how evenly its power spreads over 150 Hz – 5 kHz (spectral flatness, −30 dB for a few clear notes up to −8 dB for a dense mix) |
+
+With its `energy`, that is the song's place in a five-way "sound space". A DNA of version 1 is
+still served (its loudness, its beats, the mix) and worked out again, on a device, when one can.
+
+### The mood in a sitting (`shared/shuffle.ts`: `moodOf`, `moodRoles`)
+
+Each listen of a song with a color is a point in that space with a weight (`moodWeight`: heard
+through +1; skipped at once −1.12; skipped near its end hardly anything), the older points
+counting less with each new one (×0.8; twelve kept). A song they always skip (three skips or
+more, twice as many misses as hits) says little: its weight is a third (it is the song, not the
+moment). The space is the chat's own: each of the five read against how the chat's songs spread
+along it (a chat of only loud songs still has a quieter end; four songs with a color at least).
+
+From the points: how much they would want a sound now (`like`: near what was heard through,
+toward 1; near what was skipped, toward −1; near neither, 0) and how sure it is
+(`sure`: tanh of all the weight, over 2.5).
+
+The five places ahead each get a role: the surer the mood, the more go **with the mood** (one to
+four: `round(1 + 3·sure)`), never all five — the rest **ask**: songs far from what the mood holds
+and from each other ("this, today?"), but never near what was just skipped. One heard through
+moves the mood there. Unsure (`sure` under 0.15: nothing yet): every place as before. Fewer than
+six songs to choose from: no questions. A song with the mood scores `2·sure·like` more (log);
+one without a color, a little less (`−0.3·sure`).
+
+A song loved for long (three of "long" or more, or a heart) and skipped: most likely the day,
+not the song — the mood hears it in full, its own memory only a third of the "no" (the server,
+`songAfter`).
+
+### Its memory (`moodMemoryOf`, `moodMemoryFor`; the server: `moodsOf`)
+
+With a chat's memories the server sends the mood each part of the day had lately, on each device
+and on any: from the listener's listens of the last eight weeks (the latest 1500), of songs with
+a color, each counting half after 30 days — where what was heard through gathers and where what
+was skipped does (a point each, at most ±0.5). A new sitting starts there (this part of the day
+on this device, else on any): a guess, never as sure as the sitting itself will be, so most
+places still ask at first. A private session sends nothing, so teaches nothing; forgetting the
+history forgets it.
+
+## A part of a song, a moment of one
+
+**Send a Part** (a song's menu) opens a window on the song's shape (its energy through it, from
+its DNA): dragged along it or by its ends — five seconds at least, thirty at most
+(`CLIP_MIN_MS`, `CLIP_MAX_MS`) — its ends land on the song's beats (`snapper`; without beats, on
+a quarter second). It starts on the part they keep going back to (a heart marks it), else a third
+of the way in. A preview plays just that part, softly in and out; a note goes with it. It goes
+here, or to someone else.
+
+It is sent as a forward of the song with its range (`clip`): the server copies the song for that
+chat, as a forward does, but the message is the sender's own — their note, nobody else named
+(`clipStartMs`, `clipEndMs`). It shows as an ordinary bubble: the cover is the play button, a
+ring around it fills as the part plays (the cover breathing with the beat when its beats are
+known), the song's name, where the part is in it ("1:12 – 1:42"), the note, and **Full song from
+1:12**: the whole song, from there, in the player.
+
+A **reply to the song playing** is at the moment it is at (`replyAtMs`): while writing it, the
+moment can be dragged along the song or taken off. The quote says "at 1:23"; a tap on it goes to
+the song and plays it from there.
 
 ## Tests
 

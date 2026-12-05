@@ -3,6 +3,9 @@
 // messages to the user on top.
 import { useIsPhone } from "../../shared/lib/hooks";
 import { ForwardDialog } from "./chat/ForwardDialog";
+import { ClipDialog } from "./chat/ClipDialog";
+import { clipping } from "../services/clips";
+import { useStore } from "../../shared/lib/store";
 import { ChatPart } from "./chat/ChatPart";
 import { AddContactDialog } from "./dialogs/AddContactDialog";
 import { ArchivedDialog } from "./dialogs/ArchivedDialog";
@@ -23,6 +26,7 @@ import { useUi } from "./selectors";
 export function App() {
 	const phone = useIsPhone();
 	const forwarding = useUi((s) => s.dialog === "forward" && s.forwarding !== null);
+	const clip = useStore(clipping, (m) => m);
 	return (
 		<>
 			<main className="parts">
@@ -40,6 +44,7 @@ export function App() {
 			<DeleteAccountDialog />
 			<GroupDialogs />
 			{forwarding && <ForwardDialog />}
+			{clip && <ClipDialog key={clip.id} song={clip} />}
 			<InAppNotifications />
 			<Toaster />
 			<ConnectionStatus />

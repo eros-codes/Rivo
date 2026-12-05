@@ -53,6 +53,10 @@ export interface Pending {
 	files?: PendingFile[];
 	/** what a forwarded message is (shown until the server confirms) */
 	forwardKind?: MessageKind;
+	/** with forwardOf (a song): the part of it this message is (ms) */
+	clip?: { startMs: number; endMs: number };
+	/** with replyTo (a song): the moment of it the reply is about (ms) */
+	replyAtMs?: number;
 }
 
 /** The part of a chat this device has loaded. */
@@ -79,7 +83,8 @@ export type Section = "active" | "contacts" | "archived";
 export type Folder = "people" | "groups" | "channels";
 
 export type ComposerAction =
-	| { kind: "reply"; message: LiveMessage }
+	/** `atMs`: a reply to a song at a moment of it (ms; null: the song as a whole) */
+	| { kind: "reply"; message: LiveMessage; atMs?: number | null }
 	| { kind: "edit"; message: LiveMessage }
 	| { kind: "forward"; items: ForwardSource[]; fromName: string };
 

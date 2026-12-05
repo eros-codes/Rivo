@@ -482,7 +482,7 @@ pointer-events: none;
 	.all-contacts-section {
 		position: fixed;
 		inset: 0;
-		z-index: 250;
+		z-index: var(--z-list-section);
 		height: 100dvh;
 	}
 	.all-contacts-header {

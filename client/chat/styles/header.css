@@ -12,7 +12,7 @@
 	left: var(--edge);
 	width: calc(100% - 2 * var(--edge));
 	height: 4rem;
-	z-index: 200;
+	z-index: var(--z-header);
 	box-shadow: var(--shadow);
 	transition: all 0.3s ease;
     user-select: none;
@@ -100,13 +100,13 @@
 	width: 2.61rem;
 	height: 2.61rem;
 	flex-direction: column;
-	z-index: 1001;
+	z-index: var(--z-menu-over);
 	list-style: none;
 	max-height: 10rem;
 	transition: all 0.3s ease-in-out;
 	overflow: hidden;
 	white-space: nowrap;
-	z-index: 300;
+	z-index: var(--z-panel);
 	box-shadow: var(--light-shadow),
 	inset 0 -1px 10px rgba(255, 255, 255, 0.1),
 	inset 0 1px 10px rgba(0, 0, 0, 0.1);
@@ -147,7 +147,7 @@
 	width: 12rem;
 	height: 8rem;
 	transform: translateY(2.8rem);
-	z-index: 3000;
+	z-index: var(--z-settings-open);
 }
 .settings-list:focus-within .settings-section span {
 	opacity: 1;
@@ -177,7 +177,7 @@
   width: 12rem;
   height: 8rem;
   transform: translateY(2.8rem);
-  z-index: 300;
+  z-index: var(--z-panel);
 }
 .settings-list.open .settings-section span,
 .settings-list.open .edit-section,
@@ -212,7 +212,7 @@
 		width: 12rem;
 		height: 8rem;
 		transform: translateY(2.8rem);
-		z-index: 3000;
+		z-index: var(--z-settings-open);
 	}
 	.settings-list:hover .settings-section span {
 		opacity: 1;

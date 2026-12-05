@@ -14,7 +14,7 @@
 	position: relative;
 	width: 100%;
 	height: 100%;
-	z-index: 100;
+	z-index: var(--z-list-card);
 	background-color: var(--chat-background);
 	/* the wallpaper chosen in Settings (set on <html>) */
 	background-image: var(--chat-wallpaper, none);
@@ -50,7 +50,7 @@
 	height: 100dvh;
 	background-color: rgba(37, 37, 37, 0.5);
 	backdrop-filter: blur(2px);
-	z-index: 500;
+	z-index: var(--z-dimming);
 	display: none;
 	opacity: 0;
 	/* with the message menu (MessageMenu.tsx: MENU_MS) */
@@ -72,7 +72,7 @@
 	justify-content: center;
 	align-items: center;
 	cursor: pointer;
-	z-index: 200;
+	z-index: var(--z-header);
 	border: 1px solid var(--glass-border);
 	color: var(--text-secondary-color);
 	opacity: 0;

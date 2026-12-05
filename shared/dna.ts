@@ -1,14 +1,16 @@
 // A song's "DNA" (docs/MUSIC-BRAIN.md, phase 2): what it is as sound —
 // tempo and where its beats fall, its key, how loud it is, its energy and how
 // that moves through it, where the music starts and ends (silence trimmed),
-// and how it ends (a fade, or a stop). Worked out once, on a device, from the
+// and how it ends (a fade, or a stop); and (version 2) its color as sound:
+// how much bass, how bright, how hard its low end hits, how full it is.
+// Worked out once, on a device, from the
 // song itself (the app decodes it; this file only reads samples), and kept by
 // the server for everyone who has that song. Then: every song as loud as the
 // next, no silence between them, and — when the listener wants it — songs
 // mixed into each other like a DJ would: on the beat, in a key that fits.
 
 /** The version of the analysis: a newer one is worked out again. */
-export const DNA_VERSION = 1;
+export const DNA_VERSION = 2;
 
 export interface SongDna {
 	version: number;
@@ -33,6 +35,15 @@ export interface SongDna {
 	energy: number;
 	/** energy through the song, in 32 parts */
 	energyCurve: number[];
+	// ── its color as sound (version 2 on; an older DNA has none), each 0–1 ──
+	/** how much of its sound is bass (below 150 Hz) */
+	bass?: number;
+	/** how bright it sounds: where the middle of its spectrum sits (dark and warm – bright and airy) */
+	brightness?: number;
+	/** how hard its low end hits: kicks rising out of the rest (a held bass note: little) */
+	punch?: number;
+	/** how full it is: many sounds at once (a wall of sound) or a few clear ones (a voice and a guitar) */
+	fullness?: number;
 }
 
 // ─── Small tools ──────────────────────────────────────────────────────────
@@ -284,6 +295,100 @@ export async function chroma(x: Float32Array, sr: number, from = 0, to = x.lengt
 	return out;
 }
 
+/**
+ * The color of the sound (55 s – 90 s of its middle, as for the tempo):
+ *  - bass: the share of its power below 150 Hz, brought to 0–1 (0.6 of it is "all bass")
+ *  - brightness: its spectral centroid, from 300 Hz (0) to 3 kHz (1) on a log scale
+ *  - punch: how far the loud moments of its low end (a tenth of them) rise over its usual
+ *    level, 0–18 dB, counted only as far as there is bass to hit with
+ *  - fullness: how evenly its power spreads over 150 Hz – 5 kHz (spectral flatness,
+ *    −30 dB for a few clear notes up to −8 dB for a dense mix)
+ */
+export async function timbre(x: Float32Array, sr: number, from = 0, to = x.length, breathe: Breathe = noBreath): Promise<{ bass: number; brightness: number; punch: number; fullness: number }> {
+	const n = 2048;
+	const w = hann(n);
+	const re = new Float64Array(n);
+	const im = new Float64Array(n);
+	const binHz = sr / n;
+	const kLow = Math.max(1, Math.round(30 / binHz));
+	const kBass = Math.round(150 / binHz);
+	const kTop = Math.min(n / 2 - 1, Math.round(5000 / binHz));
+	let low = 0;
+	let all = 0;
+	let centroidSum = 0;
+	let flatSum = 0;
+	let flatCount = 0;
+	let count = 0;
+	for (let at = from; at + n <= to; at += n) {
+		if (++count % 16 === 0) await breathe();
+		for (let i = 0; i < n; i++) {
+			re[i] = x[at + i]! * w[i]!;
+			im[i] = 0;
+		}
+		fft(re, im);
+		let frame = 0;
+		let weighted = 0;
+		let logSum = 0;
+		let linSum = 0;
+		let bins = 0;
+		for (let k = kLow; k <= kTop; k++) {
+			const p = re[k]! * re[k]! + im[k]! * im[k]!;
+			frame += p;
+			weighted += p * k * binHz;
+			if (k < kBass) low += p;
+			else {
+				logSum += Math.log(p + 1e-12);
+				linSum += p;
+				bins++;
+			}
+		}
+		all += frame;
+		// (silent frames say nothing of its color)
+		if (frame > 1e-6) {
+			centroidSum += weighted;
+			if (bins && linSum > 1e-9) {
+				flatSum += 10 * Math.log10(Math.exp(logSum / bins) / (linSum / bins));
+				flatCount++;
+			}
+		}
+	}
+	const share = all > 0 ? low / all : 0;
+	const centroid = all > 0 ? centroidSum / all : 0;
+	const flatDb = flatCount ? flatSum / flatCount : -60;
+	// the low end's level, in 23 ms steps, through a gentle low-pass (two poles at 150 Hz)
+	const a = Math.exp((-2 * Math.PI * 150) / sr);
+	let y1 = 0;
+	let y2 = 0;
+	const step = Math.round(0.023 * sr);
+	const levels: number[] = [];
+	let acc = 0;
+	let m = 0;
+	for (let i = from; i < to; i++) {
+		y1 = (1 - a) * x[i]! + a * y1;
+		y2 = (1 - a) * y1 + a * y2;
+		acc += y2 * y2;
+		if (++m === step) {
+			levels.push(dbOf(acc / m));
+			acc = 0;
+			m = 0;
+		}
+	}
+	let punch = 0;
+	if (levels.length >= 20) {
+		const sorted = [...levels].sort((p, q) => p - q);
+		const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]!;
+		const rise = at(0.9) - at(0.5);
+		punch = clamp(rise / 18, 0, 1) * clamp(share / 0.15, 0, 1);
+	}
+	const r2 = (v: number) => Math.round(v * 100) / 100;
+	return {
+		bass: r2(clamp(share / 0.6, 0, 1)),
+		brightness: r2(centroid > 0 ? clamp(Math.log(centroid / 300) / Math.log(10), 0, 1) : 0),
+		punch: r2(punch),
+		fullness: r2(clamp((flatDb + 30) / 22, 0, 1)),
+	};
+}
+
 /** The key the notes sound in, and how sure (the best match against the next best). */
 export function keyOf(notes: readonly number[]): { keyPc: number; keyMinor: boolean; keyStrength: number } {
 	const scores: { pc: number; minor: boolean; r: number }[] = [];
@@ -326,6 +431,7 @@ export async function analyze(plain: Float32Array, weighted: Float32Array, sr: n
 	await breathe();
 	const t = tempo(env, fps, (midFrom / sr) * 1000);
 	const key = keyOf(await chroma(plain, sr, midFrom, midTo, breathe));
+	const color = await timbre(plain, sr, midFrom, midTo, breathe);
 	// energy: how loud, and how much keeps starting (onsets a second)
 	let onsetsCount = 0;
 	let thr = 0;
@@ -354,6 +460,7 @@ export async function analyze(plain: Float32Array, weighted: Float32Array, sr: n
 		...key,
 		energy: Math.round(energy * 100) / 100,
 		energyCurve,
+		...color,
 	};
 }
 
@@ -429,6 +536,8 @@ export function plausibleDna(d: SongDna): boolean {
 		ok(d.energy, 0, 1) &&
 		Array.isArray(d.energyCurve) &&
 		d.energyCurve.length === 32 &&
-		d.energyCurve.every((v) => ok(v, 0, 1))
+		d.energyCurve.every((v) => ok(v, 0, 1)) &&
+		// its color: a version 2 one has it all, an older one none of it
+		(d.version < 2 ? [d.bass, d.brightness, d.punch, d.fullness].every((v) => v === undefined) : [d.bass, d.brightness, d.punch, d.fullness].every((v) => v !== undefined && ok(v, 0, 1)))
 	);
 }

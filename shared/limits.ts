@@ -74,3 +74,7 @@ export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,32}$/;
 
 /** What an admin may be allowed to do (an owner may do all of it); "post" is a channel's. */
 export const ADMIN_RIGHTS = ["info", "messages", "members", "pin", "admins", "post"] as const;
+
+/** a part of a song sent as a message (a clip): how short and how long it may be */
+export const CLIP_MIN_MS = 5_000;
+export const CLIP_MAX_MS = 30_000;

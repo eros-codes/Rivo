@@ -162,6 +162,8 @@ function payloadOf(p: Pending): SendPayload {
 	const out: SendPayload = { conversationId: p.conversationId, text: p.text, clientId: p.clientId };
 	if (p.replyTo) out.replyToId = p.replyTo.id;
 	if (p.forwardOf !== null) out.forwardOf = p.forwardOf;
+	if (p.clip) out.clip = p.clip;
+	if (p.replyTo && p.replyAtMs !== undefined) out.replyAtMs = p.replyAtMs;
 	if (p.files?.length === 1 && p.files[0]!.uploadId) out.attachmentId = p.files[0]!.uploadId;
 	else if (p.files && p.files.length > 1) out.attachmentIds = p.files.map((f) => f.uploadId!).filter(Boolean);
 	if (p.isOneTime) out.isOneTime = true;
@@ -413,6 +415,8 @@ export function sendFiles(convId: number, files: LocalFile[], caption: string, o
 
 export interface SendOptions {
 	replyTo?: LiveMessage | null;
+	/** a reply to a song: the moment of it (ms) */
+	replyAtMs?: number | null;
 	isOneTime?: boolean;
 	scheduledFor?: string | null;
 }
@@ -444,12 +448,37 @@ export function sendText(convId: number, rawText: string, opts: SendOptions = {}
 		status: "queued",
 		error: null,
 		batchId: null,
+		...(replyTo && opts.replyAtMs != null ? { replyAtMs: Math.round(opts.replyAtMs) } : {}),
 	};
 	outbox.set((s) => ({ ...s, [p.clientId]: p }));
 	stopTyping();
 	unarchive(convId);
 	void pump();
 	return true;
+}
+
+/** Sends a part of a song (`song`, a song message) to a chat, as one's own message with a note. */
+export function sendClip(convId: number, song: LiveMessage, clip: { startMs: number; endMs: number }, note = ""): void {
+	const p: Pending = {
+		clientId: randomId(),
+		conversationId: convId,
+		text: tidyFormatted(note),
+		createdAt: stamp(),
+		replyTo: null,
+		forwardedFrom: null,
+		forwardOf: song.id,
+		forwardKind: "audio",
+		clip: { startMs: Math.round(clip.startMs), endMs: Math.round(clip.endMs) },
+		isOneTime: false,
+		isTimeCapsule: false,
+		scheduledFor: null,
+		status: "queued",
+		error: null,
+		batchId: null,
+	};
+	outbox.set((s) => ({ ...s, [p.clientId]: p }));
+	unarchive(convId);
+	void pump();
 }
 
 /** Forwards messages (and then the text typed with them, if any). */

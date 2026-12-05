@@ -116,6 +116,38 @@
 		border-color 0.3s ease;
 }
 
+/* Layers (z-index), bottom to top. Every layer that has to sit over another
+   part of the page is named here, so their order is read in one place; a
+   number inside one component (0–3, above its own siblings) stays local.
+   (The values are the ones the pages always had: naming them moved nothing.) */
+:root {
+	--z-raised: 10; /* a badge or a button above its own card */
+	--z-avatar-busy: 50; /* the uploading ring over the profile picture */
+	--z-composer-hint: 60; /* formatting bar, @-suggestions over the message box */
+	--z-list-card: 100; /* chat cards, the open chat, the bar over a stranger's chat, the selection bar */
+	--z-chat-header: 101; /* the chat's header, pinned bar, music bar */
+	--z-music-backdrop-lists: 150; /* the open player's backdrop, over the lists */
+	--z-lists-top: 199; /* the lists' floating header (search, folders) */
+	--z-header: 200; /* the main header; scroll-to-bottom; a card menu's backdrop; a failed message's panel */
+	--z-list-section: 250; /* Contacts over Active chats; the unblock / unavailable bar */
+	--z-panel: 300; /* side panels: settings, profile, edit profile, a contact's menu */
+	--z-panel-control: 310; /* a panel's back button */
+	--z-music-backdrop: 400; /* the open player's backdrop, in the chat */
+	--z-music-over: 401; /* the chat's header and pinned bar over it */
+	--z-music-bar-open: 402; /* the music bar over both */
+	--z-dimming: 500; /* a message's menu dimming everything (and the message it is open on); toasts */
+	--z-over-dimming: 501; /* the message box, when its send popup is open */
+	--z-composer-popup: 502; /* the send popup (schedule, one-time…) */
+	--z-attach-menu: 510; /* the attach menu */
+	--z-drop: 600; /* dropping files on a chat; a message's reactions */
+	--z-menu: 1000; /* a message's actions; the emoji picker */
+	--z-menu-over: 1001; /* the settings list from the sidebar (computer) */
+	--z-viewer: 2000; /* the photo / video viewer */
+	--z-settings-open: 3000; /* the settings list while it is open (over the viewer too) */
+	--z-connection: 9999; /* "connecting…" */
+	--z-notification: 11000; /* an in-app notification, over everything */
+}
+
 :root {
 	--background-color: #f7f0f0;
 
@@ -201,6 +233,17 @@ body {
 }
 
 /* ─── Shared helpers ───────────────────────────────────────────────── */
+
+/* A profile picture (a person's, a group's, a channel's), or its initial:
+   always a full circle, wherever it is and however big, the picture filling
+   it uncut-off and unstretched */
+.avatar {
+	border-radius: 50%;
+	aspect-ratio: 1 / 1;
+	object-fit: cover;
+	flex-shrink: 0;
+	overflow: hidden;
+}
 
 /* Keyboard focus is always visible; a mouse or finger shows no ring */
 :focus {

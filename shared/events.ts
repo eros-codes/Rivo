@@ -127,6 +127,10 @@ export interface SendPayload {
 	isOneTime?: boolean;
 	isTimeCapsule?: boolean;
 	scheduledFor?: string;
+	/** with forwardOf (a song): a part of it, sent as its own message (the text is the sender's note) */
+	clip?: { startMs: number; endMs: number };
+	/** with replyToId (a song): the moment of it the reply is about (ms) */
+	replyAtMs?: number;
 }
 
 /** One item of a selection forward. */

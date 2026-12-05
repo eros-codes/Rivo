@@ -182,6 +182,9 @@ interface Prepared {
 	replyToText: string | null;
 	forwardedFrom: string | null;
 	forwardedText: string | null;
+	clipStartMs: number | null;
+	clipEndMs: number | null;
+	replyAtMs: number | null;
 	isSelf: boolean;
 	recipientRows: Recipient[];
 	/** a channel post: the admin's name, when the channel signs its posts */
@@ -280,6 +283,8 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 			!src || src.isDeleted || src.kind === "service" || (src.senderId !== actor.userId && (src.isOneTime || isCapsuleLocked(src))) || !(await mayReach(src.conversationId, actor.userId, src.id));
 		const body = unavailable ? null : decryptBody(src);
 		if (!src || !body?.ok) return { error: NOT_FORWARDABLE };
+		// a part of a song: only of a song (a range past its end plays to its end)
+		if (data.clip && src.kind !== "audio") return { error: "Invalid clip" };
 		if (src.kind !== "text") {
 			// its files go with its caption (which may be empty)
 			const files = [...src.attachments].sort((a, b) => a.position - b.position);
@@ -291,6 +296,11 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		// a forward of a forward still names the original author
 		// (a channel's post: the channel)
 		forwardedFrom = (src.forwardedFrom || (src.conversation.type === "channel" ? src.conversation.title : src.sender?.name) || "Unknown").slice(0, 100);
+		// a clip is the sender's own message: their note, not the song's caption, nobody else named
+		if (data.clip) {
+			text = data.text;
+			forwardedFrom = null;
+		}
 	}
 
 	// The quote is taken from the message itself, never from the client (a
@@ -298,6 +308,7 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 	let replyToSenderId: number | null = null;
 	let replyToName: string | null = null;
 	let replyToText: string | null = null;
+	let replyAtMs: number | null = null;
 	if (replyToId) {
 		const target = await prisma.message.findUnique({ where: { id: replyToId }, include: { sender: { select: { name: true } } } });
 		if (!target || target.conversationId !== convId || target.kind === "service" || !(await mayReach(convId, actor.userId, target.id))) return { error: "Invalid replyToId" };
@@ -310,6 +321,11 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 			const body = decryptBody(target);
 			// a file without a caption is quoted by what it is
 			if (body.ok) replyToText = cleanText(body.text) ?? kindLabel(target.kind);
+		}
+		// a moment of a song: only of a song (and one that can be heard)
+		if (data.replyAtMs != null) {
+			if (target.kind !== "audio" || hidden) return { error: "Invalid replyAtMs" };
+			replyAtMs = data.replyAtMs;
 		}
 	}
 
@@ -329,6 +345,9 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		replyToText,
 		forwardedFrom,
 		forwardedText: forwardedFrom ? text : null,
+		clipStartMs: data.clip?.startMs ?? null,
+		clipEndMs: data.clip?.endMs ?? null,
+		replyAtMs,
 		isSelf,
 		recipientRows,
 		signature,
@@ -401,6 +420,9 @@ async function storeAndDeliver(actor: Actor, p: Prepared): Promise<SendResult> {
 					replyToText: p.replyToText ? sealText(p.replyToText, dek) : null,
 					forwardedFrom: p.forwardedFrom,
 					forwardedText: p.forwardedText ? sealText(p.forwardedText, dek) : null,
+					clipStartMs: p.clipStartMs,
+					clipEndMs: p.clipEndMs,
+					replyAtMs: p.replyAtMs,
 					signature: p.signature,
 				},
 			});
@@ -510,6 +532,9 @@ export async function postService(by: number, convId: number, event: ServiceEven
 		replyToText: null,
 		forwardedFrom: null,
 		forwardedText: null,
+		clipStartMs: null,
+		clipEndMs: null,
+		replyAtMs: null,
 		isSelf: true,
 		recipientRows: [],
 		signature: null,
@@ -547,6 +572,8 @@ export async function forwardMessagesAs(
 			forwardOf: item.forwardOf,
 			attachmentId: null,
 			attachmentIds: [],
+			clip: null,
+			replyAtMs: null,
 			clientId,
 			text: "",
 			isOneTime: false,

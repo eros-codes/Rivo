@@ -16,15 +16,11 @@ import { useStore } from "../../../shared/lib/store";
 import { Icons } from "../../../shared/ui/icons";
 import type { LiveMessage } from "../../../shared/api/types";
 import { cachedPicture, loadPoster } from "../../services/media";
-import { levels, moveInQueue, music, next, onFrame, pause, playIntro, playNext, previous, queueOf, removeFromQueue, resume, seek, setExpanded, setMix, setOrder, setShuffle, songNames, songsOf, stopMusic, type QueueItem } from "../../services/music";
+import { levels, moveInQueue, music, next, onFrame, pause, playIntro, playNext, previous, removeFromQueue, shownQueue, resume, seek, setExpanded, setMix, setOrder, setShuffle, songNames, songsOf, stopMusic, type QueueItem } from "../../services/music";
 import { chatLoveOf, favoritePartOf, isLoved, learnt, setLoved } from "../../services/listening";
 import { paletteOf, type Palette } from "../../services/palette";
 import { showToast } from "../../services/feedback";
-import { chats, contacts } from "../../state/stores";
-import { displayName, isGroup } from "../../state/contactModel";
-import { memberName } from "../../state/groupModel";
-import { useMeId } from "../selectors";
-import type { ShuffleReason } from "../../../../shared/shuffle.ts";
+import { chats } from "../../state/stores";
 import { clockDuration } from "./VoicePlayer";
 
 /** Six soft bars that move with the song. */
@@ -307,7 +303,7 @@ function QueueRow({
 	);
 }
 
-/** The songs ahead, as far as five (more put there by hand), each with why. */
+/** The songs ahead that are shown (three; more put there by hand), each with what they did to it. */
 function Queue({ items, songs, whyOf }: { items: QueueItem[]; songs: LiveMessage[]; whyOf: (x: QueueItem) => string | null }) {
 	const list = useRef<HTMLOListElement>(null);
 	const [drag, setDrag] = useState<{ index: number; dy: number; rowH: number } | null>(null);
@@ -359,44 +355,7 @@ function Queue({ items, songs, whyOf }: { items: QueueItem[]; songs: LiveMessage
 	);
 }
 
-const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const PART_NAMES = { morning: "morning", afternoon: "afternoon", evening: "evening", night: "late-night" } as const;
-
-/** Why shuffle chose a song, as a person would say it (`nameOf`: who sent it, as this chat names them). */
-export function whyText(r: ShuffleReason, nameOf: (userId: number) => string): string {
-	switch (r.kind) {
-		case "comeback":
-			return r.days >= 60 ? "You used to love this" : r.days >= 14 ? `Haven't heard it in ${Math.round(r.days / 7)} weeks` : `Haven't heard it in ${r.days} days`;
-		case "repeat":
-			return "On repeat lately";
-		case "favorite":
-			return "One of your favorites";
-		case "daypart":
-			return `Your ${PART_NAMES[r.part]} song`;
-		case "weekday":
-			return `You play this on ${DAY_NAMES[r.day]}s`;
-		case "season":
-			return "You loved this around this time";
-		case "anniversary":
-			return `${nameOf(r.senderId) || "Someone"} sent this ${r.years === 1 ? "a year" : `${r.years} years`} ago today`;
-		case "fresh":
-			return `New from ${nameOf(r.senderId) || "this chat"}`;
-		case "morning":
-			return "How you start your day";
-		case "flow":
-			return "Keeps the mood going";
-		case "artist":
-			return `Because you like ${r.artist}`;
-		case "loved":
-			return "You loved this";
-		case "chat":
-			return `${r.listeners} people here played it through`;
-		case "discover":
-			return "Something new for you";
-	}
-}
-
-/** The song that comes next, where the playing one's name is in the row while the player is open: a tap plays it; with shuffle, why it is the one. */
+/** The song that comes next, where the playing one's name is in the row while the player is open: a tap plays it (and, when they put it there, that they did). */
 function NextUp({ song, why }: { song: LiveMessage | null; why: string | null }) {
 	const a = song?.attachment ?? null;
 	const cover = useCover(a);
@@ -409,12 +368,7 @@ function NextUp({ song, why }: { song: LiveMessage | null; why: string | null })
 				<span className="music-next-head">
 					<span className="music-next-label">Next</span>
 					{why && (
-						<span className="music-next-why">
-							<span className="music-next-spark" aria-hidden="true">
-								✦
-							</span>
-							{why}
-						</span>
+						<span className="music-next-why">{why}</span>
 					)}
 				</span>
 				<span className="music-next-song" dir="auto">
@@ -458,12 +412,10 @@ const reveal = (shown: number, total: number) => `inset(0 0 ${Math.max(0, total 
 
 export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 	const s = useStore(music, (x) => x);
-	const meId = useMeId();
-	const chatRow = useStore(contacts, (c) => (s.track ? (c.byConv[s.track.conversationId] ?? null) : null));
 	// (the chat's songs: what comes next follows them as they load and change)
 	const songs = useStore(chats, (c) => (s.track ? c[s.track.conversationId]?.messages : undefined));
 	const chatSongs = songsOf(songs);
-	const ahead = s.expanded ? queueOf(chatSongs, s) : [];
+	const ahead = s.expanded ? shownQueue(chatSongs, s) : [];
 	const coming = ahead[0] ? (chatSongs.find((m) => m.id === ahead[0]!.id) ?? null) : null;
 	const playingSong = s.track ? (chatSongs.find((m) => m.id === s.track!.messageId) ?? null) : null;
 	// (what was learnt about the songs: the part they love, a group's favorites)
@@ -592,13 +544,8 @@ export function MusicBar({ attachedBelow }: { attachedBelow: boolean }) {
 	const { track, playing, position, duration, expanded, cover, order, shuffle } = s;
 	const total = duration || track.attachment.meta.durationMs || 0;
 	const toggle = () => (playing ? pause() : void resume());
-	// who sent a song, as this chat names them
-	const nameOf = (userId: number): string => {
-		if (userId === meId) return "You";
-		if (!chatRow) return "";
-		return isGroup(chatRow) ? memberName(chatRow.conversationId, userId) : displayName(chatRow);
-	};
-	const whyOf = (x: QueueItem): string | null => (x.by === "added" ? "Added by you" : x.by === "moved" ? "Moved by you" : shuffle && x.why ? whyText(x.why, nameOf) : null);
+	// shuffle's own reasons stay unsaid: only what the listener did is told
+	const whyOf = (x: QueueItem): string | null => (x.by === "added" ? "Added by you" : x.by === "moved" ? "Moved by you" : null);
 	const colors = palette
 		? ({ "--song-accent": palette.accent, "--song-on-accent": palette.onAccent, "--glow-1": palette.glow[0], "--glow-2": palette.glow[1], "--glow-3": palette.glow[2] } as CSSProperties)
 		: undefined;

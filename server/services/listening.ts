@@ -15,7 +15,10 @@ import { readMeta } from "./media.ts";
 import { log } from "../utils/logger.ts";
 import { codeOf, messageOf } from "../utils/errors.ts";
 import {
+	type Device,
 	type ListenInput,
+	type ListenOutcome,
+	type Attention,
 	type Signal,
 	type SongLang,
 	DAY_PARTS,
@@ -31,7 +34,7 @@ import {
 	signalOf,
 	songIdentity,
 } from "../../shared/listening.ts";
-import type { ArtistTaste, ListeningProfile, SongTaste } from "../../shared/shuffle.ts";
+import { colorOf, moodMemoryOf, moodWeight, type ArtistTaste, type Color, type ListeningProfile, type MoodMemory, type SongTaste } from "../../shared/shuffle.ts";
 import { DNA_VERSION, plausibleDna, type SongDna } from "../../shared/dna.ts";
 import type { MusicTaste, SongOfChat } from "../../shared/api.ts";
 
@@ -113,12 +116,16 @@ function songAfter(prev: SongRowDb | null, e: ListenInput, s: Signal | null, at:
 		for (const [m, w] of monthSpread(e.month)) monthAdd[m] = love * w;
 	}
 	const played = e.listenedMs >= 1500;
+	// a song loved for long, skipped today: most likely the day, not the song (the mood
+	// on the device hears that skip in full); its "no" here is only a third of one
+	const lovedLong = !!prev && (prev.loved || decay(prev.long, base, Math.max(base, at), LONG_HALF_DAYS) >= 3);
+	const no = (s?.neg ?? 0) * (lovedLong ? 0.35 : 1);
 	return {
 		songKey,
 		artistKey,
 		lang,
 		pos: fold(prev?.pos ?? 0, base, s?.pos ?? 0, at, SURE_HALF_DAYS),
-		neg: fold(prev?.neg ?? 0, base, s?.neg ?? 0, at, SURE_HALF_DAYS),
+		neg: fold(prev?.neg ?? 0, base, no, at, SURE_HALF_DAYS),
 		short: fold(prev?.short ?? 0, base, love, at, SHORT_HALF_DAYS),
 		long: fold(prev?.long ?? 0, base, love, at, LONG_HALF_DAYS),
 		plays: (prev?.plays ?? 0) + (played ? 1 : 0),
@@ -328,6 +335,43 @@ async function profileOf(userId: number, now: number): Promise<ListeningProfile>
 	return { langHours, at: now, sessionMinutes };
 }
 
+/**
+ * The mood each part of the day had lately (eight weeks, the latest 1500
+ * listens), on each device: from the songs' color (their DNA, version 2) and
+ * how each listen went. A private session sent nothing, so taught nothing.
+ */
+async function moodsOf(userId: number, now: number): Promise<MoodMemory[]> {
+	const since = new Date(now - 56 * 24 * 60 * 60 * 1000);
+	// first the songs they heard that have a color (one row each, however often they were played):
+	// without any, nothing more is read
+	// (grouped in the database: Prisma's `distinct` would read every row and drop the repeats itself)
+	const heard = await prisma.listenEvent.groupBy({ by: ["songKey"], where: { userId, startedAt: { gt: since } }, orderBy: { songKey: "asc" }, take: 2000 });
+	if (heard.length === 0) return [];
+	const dna = await prisma.songDna.findMany({ where: { songKey: { in: heard.map((r) => r.songKey) }, version: { gte: 2, lte: DNA_VERSION } }, select: { songKey: true, dna: true } });
+	const colors = new Map<string, Color>();
+	for (const d of dna) {
+		const c = colorOf(d.dna as unknown as SongDna);
+		if (c) colors.set(d.songKey, c);
+	}
+	if (colors.size === 0) return [];
+	const rows = await prisma.listenEvent.findMany({
+		where: { userId, startedAt: { gt: since }, songKey: { in: [...colors.keys()] } },
+		orderBy: { startedAt: "desc" },
+		take: 1500,
+		select: { songKey: true, hour: true, device: true, listenedMs: true, durationMs: true, endMs: true, outcome: true, attention: true, shuffle: true, startedAt: true },
+	});
+	if (rows.length < 3) return [];
+	return moodMemoryOf(
+		rows.flatMap((r) => {
+			const color = colors.get(r.songKey);
+			if (!color) return [];
+			const w = moodWeight(signalOf({ ...r, outcome: r.outcome as ListenOutcome, attention: r.attention as Attention }));
+			return [{ color, w, at: r.startedAt.getTime(), hour: r.hour, device: r.device as Device }];
+		}),
+		now,
+	);
+}
+
 /** What `userId`'s listens taught about the songs of chat `convId` (null: not theirs to ask about). */
 export async function tasteFor(userId: number, convId: number): Promise<MusicTaste | null> {
 	const me = await prisma.conversationMember.findFirst({ where: { conversationId: convId, userId, leftAt: null }, select: { visibleFromId: true } });
@@ -349,14 +393,16 @@ export async function tasteFor(userId: number, convId: number): Promise<MusicTas
 	// a group's favorites: in a group or channel of three or more (a count that could only be one person says who)
 	const kind = (await prisma.conversation.findUnique({ where: { id: convId }, select: { type: true } }))?.type;
 	const crowd = (kind === "group" || kind === "channel") && (await prisma.conversationMember.count({ where: { conversationId: convId, leftAt: null } })) >= 3;
-	const [tastes, artists, profile, listens, dna, favorites, chatLoves] = await Promise.all([
+	const [tastes, artists, profile, listens, dna, favorites, chatLoves, moods] = await Promise.all([
 		prisma.songTaste.findMany({ where: { userId, songKey: { in: songKeys } } }),
 		prisma.artistTaste.findMany({ where: { userId, artistKey: { in: artistKeys } } }),
 		profileOf(userId, now),
 		prisma.listenEvent.count({ where: { userId } }),
-		prisma.songDna.findMany({ where: { songKey: { in: songKeys }, version: DNA_VERSION }, select: { songKey: true, dna: true } }),
+		// (an older analysis still serves — loudness, beats, the mix — until someone works out the new one)
+		prisma.songDna.findMany({ where: { songKey: { in: songKeys }, version: { lte: DNA_VERSION } }, select: { songKey: true, dna: true } }),
 		favoritesOf(userId, songKeys, now),
 		crowd ? chatLovesOf(convId, rows.map((r) => r.id)) : Promise.resolve([]),
+		moodsOf(userId, now),
 	]);
 	return {
 		songs,
@@ -367,6 +413,7 @@ export async function tasteFor(userId: number, convId: number): Promise<MusicTas
 		dna: dna.map((d) => ({ songKey: d.songKey, dna: d.dna as unknown as SongDna })),
 		favorites,
 		chatLoves,
+		moods,
 	};
 }
 
@@ -383,7 +430,9 @@ async function favoritesOf(userId: number, songKeys: string[], now: number): Pro
 		where: { userId, songKey: { in: songKeys }, startedAt: { gt: new Date(now - 180 * 24 * 60 * 60 * 1000) }, NOT: { seeks: { isEmpty: true } } },
 		select: { id: true, songKey: true, seeks: true, introSeekMs: true },
 		orderBy: { startedAt: "desc" },
-		take: 5000,
+		// the latest 1500 listens with jumps say where the favorite part is as well as more would
+		// (each brings its whole list of jumps: reading more costs a slow machine seconds)
+		take: 1500,
 	});
 	const bySong = new Map<string, { ms: number; listen: number }[]>();
 	for (const e of events) {

@@ -27,7 +27,7 @@
 	background: var(--active-chat-bg-color);
 	backdrop-filter: blur(10px);
 	-webkit-backdrop-filter: blur(10px);
-	z-index: 100;
+	z-index: var(--z-list-card);
 	position: relative;
 	border: 1px solid rgba(255, 255, 255, 0.08);
 	box-shadow:

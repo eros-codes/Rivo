@@ -394,7 +394,7 @@ button.onetime-cover:active .onetime-eye {
 	-webkit-backdrop-filter: blur(14px) saturate(160%);
 	border: 1px solid rgba(255, 255, 255, 0.12);
 	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-	z-index: 510;
+	z-index: var(--z-attach-menu);
 	animation: onetimeFadeIn 0.18s ease;
 }
 .attach-menu button {
@@ -419,7 +419,7 @@ button.onetime-cover:active .onetime-eye {
 .media-viewer {
 	position: fixed;
 	inset: 0;
-	z-index: 2000;
+	z-index: var(--z-viewer);
 	display: grid;
 	place-items: center;
 	background: rgba(8, 8, 8, 0.92);
@@ -1029,7 +1029,7 @@ button.onetime-cover:active .onetime-eye {
 	position: relative;
 	width: calc(100% - 2 * var(--edge));
 	margin: 0 auto;
-	z-index: 101;
+	z-index: var(--z-chat-header);
 	background-color: var(--header-color);
 	color: var(--text-secondary-color);
 	border-top: 1px solid var(--glass-border);
@@ -1123,11 +1123,6 @@ button.onetime-cover:active .onetime-eye {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 	animation: musicWhyIn 0.5s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-.music-next-spark {
-	margin-inline-end: 0.25rem;
-	color: var(--accent);
-	font-size: 0.62rem;
 }
 @keyframes musicWhyIn {
 	from {
@@ -1761,6 +1756,16 @@ button.onetime-cover:active .onetime-eye {
 		background 0.2s ease;
 	animation: musicWhyIn 0.35s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
+/* a song coming into the queue (the queue opening; one shuffle put there as the mood turned): softly */
+.music-queue-row {
+	animation: musicQueueIn 0.38s cubic-bezier(0.3, 1.3, 0.5, 1) backwards;
+}
+@keyframes musicQueueIn {
+	from {
+		opacity: 0;
+		transform: translateY(6px) scale(0.97);
+	}
+}
 .music-queue-row:hover {
 	background: rgba(255, 255, 255, 0.1);
 }
@@ -1958,7 +1963,7 @@ button.onetime-cover:active .onetime-eye {
 .drop-overlay {
 	position: absolute;
 	inset: 0;
-	z-index: 600;
+	z-index: var(--z-drop);
 	display: grid;
 	place-items: center;
 	background: rgba(20, 20, 20, 0.35);
@@ -1996,20 +2001,20 @@ button.onetime-cover:active .onetime-eye {
 .chat-section > .music-backdrop {
 	position: absolute;
 	/* above the messages and the message box; the header, the player and the pinned bar above it */
-	z-index: 400;
+	z-index: var(--z-music-backdrop);
 }
 .chat-section:has(> .music-backdrop) > .chat-header,
 .chat-section:has(> .music-backdrop) > .music-bar,
 .chat-section:has(> .music-backdrop) > .pinned-message-container {
-	z-index: 401;
+	z-index: var(--z-music-over);
 }
 /* (the open player lies over the pinned bar under it) */
 .chat-section:has(> .music-backdrop) > .music-bar {
-	z-index: 402;
+	z-index: var(--z-music-bar-open);
 }
 .people-part > .music-backdrop {
 	position: fixed;
-	z-index: 150;
+	z-index: var(--z-music-backdrop-lists);
 }
 .music-backdrop.leaving {
 	animation: musicBackdropOut 0.3s ease both;
@@ -2029,4 +2034,512 @@ button.onetime-cover:active .onetime-eye {
 	.music-backdrop.leaving {
 		animation: none;
 	}
+}
+
+/* ── A part of a song (a clip): an ordinary bubble, the song's cover the play button ── */
+.chat-message.has-media:has(.clip-card) {
+	width: min(17.5rem, 76vw);
+	padding: 0.7rem 0.7rem 1.5rem;
+}
+.clip-card {
+	display: flex;
+	flex-direction: column;
+	gap: 0.6rem;
+	width: 100%;
+}
+.clip-head {
+	display: flex;
+	align-items: center;
+	gap: 0.7rem;
+}
+/* the ring around the cover: filling as the part plays */
+.clip-ring {
+	flex: none;
+	padding: 3px;
+	border-radius: 1.05rem;
+	background: rgba(127, 127, 127, 0.18);
+}
+.clip-card.started .clip-ring {
+	background: conic-gradient(var(--accent) var(--clip-done), rgba(127, 127, 127, 0.18) var(--clip-done));
+}
+.outgoing .clip-card.started .clip-ring {
+	background: conic-gradient(#fff var(--clip-done), rgba(255, 255, 255, 0.25) var(--clip-done));
+}
+.clip-cover {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 3.5rem;
+	height: 3.5rem;
+	padding: 0;
+	border: 2px solid var(--messages-incoming);
+	border-radius: 0.85rem;
+	overflow: hidden;
+	cursor: pointer;
+	color: #fff;
+	background: linear-gradient(145deg, var(--accent), #ff9a5a);
+	/* breathing with the beat while the part plays */
+	transform: scale(calc(1 + var(--clip-pulse, 0) * 0.035));
+	box-shadow:
+		0 4px 12px rgba(0, 0, 0, 0.18),
+		0 0 calc(var(--clip-pulse, 0) * 18px) rgba(250, 95, 26, calc(var(--clip-pulse, 0) * 0.7));
+	transition: transform 0.12s ease;
+}
+.outgoing .clip-cover {
+	border-color: var(--messages-outgoing);
+}
+.clip-cover:active {
+	transform: scale(0.94);
+}
+.clip-cover > img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+/* (a song without a cover: a faint note behind the play button) */
+.clip-cover > svg {
+	position: absolute;
+	width: 1.5rem;
+	height: 1.5rem;
+	opacity: 0.35;
+}
+.clip-cover-icon {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 1.9rem;
+	height: 1.9rem;
+	padding: 0.5rem;
+	border-radius: 50%;
+	background: rgba(0, 0, 0, 0.35);
+	backdrop-filter: blur(4px);
+	-webkit-backdrop-filter: blur(4px);
+}
+.clip-cover-icon svg {
+	width: 100%;
+	height: 100%;
+	color: #fff;
+}
+.clip-names {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	line-height: 1.35;
+}
+.clip-title {
+	font-weight: 600;
+	font-size: 0.9rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.clip-artist {
+	font-size: 0.75rem;
+	opacity: 0.7;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.clip-range {
+	margin-top: 0.1rem;
+	font-size: 0.72rem;
+	font-weight: 500;
+	color: var(--bold-active-chat-bg-color);
+	font-variant-numeric: tabular-nums;
+}
+.outgoing .clip-range {
+	color: rgba(255, 255, 255, 0.9);
+}
+.clip-full {
+	align-self: flex-start;
+	margin: 0.45rem 0.35rem 0;
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	min-height: 2.2rem;
+	padding: 0 0.85rem;
+	border: none;
+	border-radius: 1.2rem;
+	background: rgba(250, 95, 26, 0.09);
+	color: inherit;
+	font: inherit;
+	font-size: 0.78rem;
+	font-weight: 500;
+	cursor: pointer;
+}
+.clip-full svg {
+	width: 0.9rem;
+	height: 0.9rem;
+	color: var(--accent);
+}
+.outgoing .clip-full {
+	background: rgba(255, 255, 255, 0.16);
+}
+.outgoing .clip-full svg {
+	color: #fff;
+}
+
+/* a reply at a moment of a song: the moment beside who it quotes */
+.chat-reply-at {
+	margin-inline-start: 0.4rem;
+	padding: 0 0.45rem;
+	border-radius: 0.6rem;
+	background: #fff;
+	color: var(--bold-active-chat-bg-color);
+	font-size: 0.68rem;
+	font-weight: 600;
+}
+.incoming .chat-reply-at {
+	background: var(--accent);
+	color: #fff;
+}
+/* …and while writing it: the moment, dragged along the song */
+.message-action-preview:has(.reply-moment) {
+	flex-wrap: wrap;
+}
+.reply-moment {
+	flex: 0 0 100%;
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding-bottom: 0.15rem;
+}
+.reply-moment-label {
+	flex: none;
+	min-width: 3.4rem;
+	font-weight: 600;
+	color: var(--accent);
+	font-variant-numeric: tabular-nums;
+}
+.reply-moment-scrub {
+	flex: 1;
+	accent-color: var(--accent);
+	min-height: 1.6rem;
+}
+.reply-moment-off,
+.reply-moment-on {
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.reply-moment-off {
+	display: grid;
+	place-items: center;
+	width: 1.6rem;
+	height: 1.6rem;
+	padding: 0.3rem;
+	opacity: 0.8;
+}
+.reply-moment-on {
+	padding: 0.15rem 0;
+	color: var(--accent);
+	font-weight: 500;
+}
+
+/* ── Send a Part: the window on the song's shape ── */
+.clip-dialog {
+	border: none;
+	border-radius: 1.75rem;
+	padding: 0.9rem 1.1rem 1.1rem;
+	width: min(26rem, calc(100vw - 2rem));
+	max-height: 86vh;
+	overflow: auto;
+	color: #fff;
+	background:
+		radial-gradient(circle at 15% 0%, rgba(184, 70, 26, 0.9) 0%, transparent 55%),
+		radial-gradient(circle at 100% 70%, rgba(90, 36, 16, 0.9) 0%, transparent 60%),
+		linear-gradient(160deg, #5e240e, #1c110c);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.22),
+		var(--shadow);
+	margin: auto;
+	user-select: none;
+}
+.clip-dialog::backdrop {
+	background: rgba(20, 10, 6, 0.45);
+	backdrop-filter: blur(4px);
+}
+.clip-dialog-head {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+}
+.clip-dialog-cover {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 3.2rem;
+	height: 3.2rem;
+	border-radius: 0.8rem;
+	overflow: hidden;
+	background: linear-gradient(145deg, var(--accent), #ff9a5a);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.3),
+		0 6px 14px rgba(0, 0, 0, 0.4);
+}
+.clip-dialog-cover img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.clip-dialog-cover svg {
+	width: 1.4rem;
+	height: 1.4rem;
+}
+.clip-dialog-names {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	line-height: 1.3;
+}
+.clip-dialog-kicker,
+.clip-dialog-artist {
+	font-size: 0.75rem;
+	opacity: 0.72;
+}
+.clip-dialog-title {
+	font-weight: 600;
+	font-size: 1rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.clip-dialog-close {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 2.75rem;
+	height: 2.75rem;
+	padding: 0.75rem;
+	border-radius: 50%;
+	border: 1px solid rgba(255, 255, 255, 0.2);
+	background: rgba(255, 255, 255, 0.1);
+	color: #fff;
+	cursor: pointer;
+}
+.clip-dialog-readout {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.6rem;
+	margin-top: 1.2rem;
+	font-size: 1.9rem;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+.clip-dialog-readout svg {
+	width: 1.1rem;
+	height: 1.1rem;
+	opacity: 0.6;
+}
+.clip-dialog-sub {
+	text-align: center;
+	font-size: 0.75rem;
+	opacity: 0.72;
+}
+.clip-wave {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 1.5px;
+	height: 6rem;
+	margin-top: 1.1rem;
+	touch-action: none;
+	cursor: grab;
+}
+.clip-wave-bar {
+	flex: 1;
+	border-radius: 2px;
+	background: rgba(255, 255, 255, 0.28);
+	transition: background 0.15s ease;
+}
+.clip-wave-bar.in {
+	background: rgba(255, 255, 255, 0.95);
+}
+.clip-wave-bar.heard {
+	background: #ffd2b8;
+}
+/* the window: jelly, landing on the beat with a little give */
+.clip-window {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	box-sizing: border-box;
+	border-radius: 1.25rem;
+	border: 1.5px solid rgba(255, 255, 255, 0.55);
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.05));
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.5),
+		inset 0 -8px 18px rgba(0, 0, 0, 0.2),
+		0 0 24px rgba(250, 110, 40, 0.45);
+	transition:
+		left 0.14s cubic-bezier(0.3, 1.5, 0.5, 1),
+		width 0.14s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.clip-window-shine {
+	position: absolute;
+	left: 0.6rem;
+	right: 0.6rem;
+	top: 0.25rem;
+	height: 1.4rem;
+	border-radius: 1rem;
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0));
+	pointer-events: none;
+}
+.clip-handle {
+	position: absolute;
+	top: 50%;
+	width: 0.75rem;
+	height: 2.5rem;
+	margin-top: -1.25rem;
+	border-radius: 0.5rem;
+	background: #fff;
+	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+.clip-handle.start {
+	left: -0.45rem;
+}
+.clip-handle.end {
+	right: -0.45rem;
+}
+.clip-handle:focus-visible {
+	outline: 2px solid #fff;
+	outline-offset: 3px;
+}
+.clip-playhead {
+	position: absolute;
+	top: 0.4rem;
+	bottom: 0.4rem;
+	width: 2px;
+	border-radius: 2px;
+	background: #ffd2b8;
+	box-shadow: 0 0 10px #ff9a5a;
+	pointer-events: none;
+}
+.clip-fav {
+	position: absolute;
+	top: -0.7rem;
+	display: grid;
+	place-items: center;
+	width: 1.4rem;
+	height: 1.4rem;
+	margin-left: -0.7rem;
+	padding: 0.32rem;
+	border-radius: 50%;
+	background: var(--accent);
+	color: #fff;
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+	pointer-events: none;
+}
+.clip-dialog-ticks {
+	display: flex;
+	justify-content: space-between;
+	margin-top: 0.5rem;
+	font-size: 0.68rem;
+	opacity: 0.6;
+}
+.clip-dialog-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-top: 1.1rem;
+}
+.clip-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	min-height: 2.4rem;
+	padding: 0 0.9rem;
+	border-radius: 1.25rem;
+	border: 1px solid rgba(255, 255, 255, 0.28);
+	background: rgba(255, 255, 255, 0.1);
+	color: #fff;
+	font: inherit;
+	font-size: 0.8rem;
+	font-weight: 500;
+	cursor: pointer;
+	transition:
+		background 0.2s ease,
+		transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.clip-chip svg {
+	width: 0.85rem;
+	height: 0.85rem;
+}
+.clip-chip.on {
+	background: rgba(250, 95, 26, 0.55);
+}
+.clip-chip:active {
+	transform: scale(0.95);
+}
+.clip-dialog-send {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	margin-top: 1.1rem;
+}
+.clip-note {
+	flex: 1;
+	min-width: 0;
+	min-height: 3rem;
+	padding: 0 1.1rem;
+	border-radius: 1.6rem;
+	border: 1px solid rgba(255, 255, 255, 0.25);
+	background: rgba(255, 255, 255, 0.1);
+	color: #fff;
+	font: inherit;
+	font-size: 0.9rem;
+	outline: none;
+}
+.clip-note::placeholder {
+	color: rgba(255, 255, 255, 0.6);
+}
+.clip-send {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 3rem;
+	height: 3rem;
+	padding: 0.8rem;
+	border: none;
+	border-radius: 50%;
+	color: #fff;
+	background: radial-gradient(circle at 35% 25%, #ff8a5a, #fa5f1a 55%, #d84a0c);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.45),
+		0 6px 18px rgba(250, 95, 26, 0.55);
+	cursor: pointer;
+}
+.clip-send-to,
+.clip-dialog-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.45rem;
+	margin-top: 0.8rem;
+	min-height: 2.4rem;
+	padding: 0 0.3rem;
+	border: none;
+	background: transparent;
+	color: rgba(255, 255, 255, 0.85);
+	font: inherit;
+	font-size: 0.82rem;
+	cursor: pointer;
+}
+.clip-send-to svg,
+.clip-dialog-back svg {
+	width: 1rem;
+	height: 1rem;
+}
+.clip-dialog-targets .forwarded-contact-dialog {
+	max-height: 50vh;
+	overflow: auto;
+}
+.clip-dialog-targets .forwarded-contact-name {
+	color: #fff;
 }

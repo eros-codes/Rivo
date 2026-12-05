@@ -14,7 +14,7 @@ import { chats } from "../state/stores";
 import { showToast } from "./feedback";
 import { holdPicture, letGoPicture, loadPoster, markPlayed, videoAddress } from "./media";
 import { claimSound, releaseSound } from "./sound";
-import { beginListen, dismissListen, endListen, heardShare, introSkipOf, introWanted, knownOf, loadLearnt, noteProgress, noteSeek, planFor } from "./listening";
+import { beginListen, dismissListen, endListen, heardShare, introSkipOf, introWanted, knownOf, learnt, loadLearnt, moodTurnedNow, noteProgress, noteSeek, planFor } from "./listening";
 import { ensureDna, savingData } from "./dna";
 import { gainDbOf, mixPlan } from "../../../shared/dna.ts";
 import type { ListenOutcome } from "../../../shared/listening.ts";
@@ -64,8 +64,14 @@ export interface QueueItem {
 	/** what they did to it: added it (Play Next), or moved it */
 	by?: "added" | "moved";
 }
-/** how far ahead the queue is shown (and planned) */
+/** how far ahead the queue is planned */
 export const QUEUE_SIZE = 5;
+/**
+ * how much of it is shown (more when more were put there by hand). With
+ * shuffle the two past these are its own: planned again after every song,
+ * from what that song taught, and nobody sees them change.
+ */
+export const QUEUE_SHOWN = 3;
 
 // (the order and shuffle stay as this device last left them)
 const PREFS_KEY = "rivo.music";
@@ -498,6 +504,19 @@ export async function playSong(m: LiveMessage, meId: number | null): Promise<voi
 	await startTrack(m, "hand");
 }
 
+/** Plays a song message from a moment of it (a part of a song's "Full song", a reply at a moment): from there, whatever was playing. */
+export async function playSongAt(m: LiveMessage, meId: number | null, ms: number): Promise<void> {
+	const a = m.attachment;
+	if (!a || a.kind !== "audio") return;
+	if (meId !== null) me = meId;
+	if (music.get().track?.messageId === m.id) {
+		seek(ms);
+		if (audio?.paused) await resume();
+		return;
+	}
+	await startTrack(m, "hand", { at: ms });
+}
+
 /** Where a song starts: past the silence before its music (its DNA), or past an intro they always skip (as the next one). */
 function startOf(m: LiveMessage, arrival: Arrival): { ms: number; introSkipped: number | null } {
 	const silence = Math.min(6000, knownOf(m).dna?.introEndMs ?? 0);
@@ -559,6 +578,8 @@ async function startTrack(m: LiveMessage, arrival: Arrival, { mixing = false, at
 		dismissed: otherChat ? [] : s.dismissed,
 	}));
 	beginListen(m, { shuffle: chosen, introSkippedTo: start.introSkipped });
+	// two skipped at once in a row: the mood turned — what is shown ahead follows it (but the next one, loaded already)
+	const turned = moodTurnedNow();
 	// ("play it" is offered a few seconds)
 	if (start.introSkipped !== null) window.setTimeout(() => music.get().track?.messageId === m.id && music.set((s) => ({ ...s, introSkipped: null })), 8000);
 	// (the bars and the beat learn the new song from its start)
@@ -595,11 +616,14 @@ async function startTrack(m: LiveMessage, arrival: Arrival, { mixing = false, at
 		void shadow.play().catch(() => undefined);
 	}
 	updateMediaSession(track, null);
-	pickShuffleNext();
-	// what this listener's listens taught about the chat's songs (then the pick, the start, the loudness know them)
+	pickShuffleNext(false, turned);
+	// what this listener's listens taught about the chat's songs (then the pick, the start, the loudness know them):
+	// the first time for this chat, the queue is planned again (it was planned knowing nothing); a reload
+	// later leaves what is shown as it is (only the unseen part is planned again)
+	const knewChat = learnt.get()?.convId === m.conversationId;
 	void loadLearnt(m.conversationId).then((fresh) => {
 		if (!fresh || music.get().track?.messageId !== m.id) return;
-		pickShuffleNext(true);
+		pickShuffleNext(!knewChat);
 		if (!mixing) setDeckVolume(el, loudnessOf(m), 1.5);
 	});
 	let played = true;
@@ -816,10 +840,14 @@ let goingBack = false;
  * With shuffle on: plans the songs to come next (the queue, as far as
  * QUEUE_SIZE) among those not played in this round — by what the listener's
  * listens taught and the moment they are in (smart shuffle:
- * docs/MUSIC-BRAIN.md), and why. What was planned before stays (`fresh`:
- * planned again from the start: something new was learnt).
+ * docs/MUSIC-BRAIN.md), and why. What is shown of the plan stays; what is
+ * past it (not seen) is planned again, with what was learnt since. `fresh`
+ * (the chat's memories just arrived for the first time, or Mix changed how
+ * songs follow each other):
+ * all but the next one, which is loaded already, planned again; `turned`
+ * (the mood just turned: two skipped at once in a row) the same.
  */
-function pickShuffleNext(fresh = false): void {
+function pickShuffleNext(fresh = false, turned = false): void {
 	const s = music.get();
 	if (!s.shuffle || !s.track) {
 		if (s.plan.length) music.set((x) => ({ ...x, plan: [] }));
@@ -831,14 +859,15 @@ function pickShuffleNext(fresh = false): void {
 	const playing = songs.find((m) => m.id === s.track!.messageId) ?? null;
 	const hand = s.byHand.filter((x) => ids.has(x.id));
 	const handIds = new Set(hand.map((x) => x.id));
-	const keep = fresh ? [] : s.plan.filter((x) => ids.has(x.id) && !handIds.has(x.id) && !s.dismissed.includes(x.id) && !heard.has(x.id));
+	const still = s.plan.filter((x) => ids.has(x.id) && !handIds.has(x.id) && !s.dismissed.includes(x.id) && !heard.has(x.id));
+	const keep = still.slice(0, fresh || turned ? (hand.length ? 0 : 1) : Math.max(0, QUEUE_SHOWN - hand.length));
 	const need = QUEUE_SIZE - hand.length - keep.length;
 	let more: QueueItem[] = [];
 	if (need > 0) {
 		const out = new Set<number>([...heard, ...s.dismissed, ...handIds, ...keep.map((x) => x.id)]);
 		const lastId = keep.at(-1)?.id ?? hand.at(-1)?.id;
 		const after = (lastId !== undefined && songs.find((m) => m.id === lastId)) || playing;
-		more = planFor(songs, playing, out, { expanded: s.expanded, mix: s.mix, count: need, after }).map((x) => ({ id: x.song.id, why: x.reason, byHand: false }));
+		more = planFor(songs, playing, out, { expanded: s.expanded, mix: s.mix, count: need, after, slot: hand.length + keep.length, places: QUEUE_SIZE }).map((x) => ({ id: x.song.id, why: x.reason, byHand: false }));
 	}
 	music.set((x) => ({ ...x, plan: [...keep, ...more] }));
 	queueChanged();
@@ -851,6 +880,12 @@ function queueChanged(): void {
 		standbyFor = null;
 		loadNext();
 	}
+}
+
+/** The part of the queue that is shown: QUEUE_SHOWN, or all that were put there by hand. */
+export function shownQueue(songs: readonly LiveMessage[], s: Pick<MusicState, "track" | "order" | "shuffle" | "plan" | "byHand" | "dismissed"> = music.get()): QueueItem[] {
+	const q = queueOf(songs, s);
+	return q.slice(0, Math.max(QUEUE_SHOWN, q.filter((x) => x.byHand).length));
 }
 
 /**

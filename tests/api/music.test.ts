@@ -4,9 +4,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { closeDb, startServer, type TestServer } from "../support/backend.ts";
-import { befriend, conv, live, newUser, ok, type TestUser } from "../support/client.ts";
-import type { AttachmentView } from "../../shared/api.ts";
+import { closeDb, db, startServer, type TestServer } from "../support/backend.ts";
+import { befriend, conv, live, newUser, ok, sleep, type TestUser } from "../support/client.ts";
+import type { AttachmentView, LiveMessage } from "../../shared/api.ts";
 import type { ListenInput } from "../../shared/listening.ts";
 import { DNA_VERSION, type SongDna } from "../../shared/dna.ts";
 
@@ -35,11 +35,12 @@ async function sendSong(u: TestUser, convId: number, meta: { title?: string; art
 	return start.data.id;
 }
 
-// (each listen its own moment: two listens never start at the same millisecond of one session)
+// (each listen its own moment, a second apart: the server keeps a listen once, by its song, start and session)
 let moment = 0;
+const since = Date.now();
 const listen = (attachmentId: number, over: Partial<ListenInput> = {}): ListenInput => ({
 	attachmentId,
-	startedAt: new Date(Date.now() - ++moment).toISOString(),
+	startedAt: new Date(since - 1000 * ++moment).toISOString(),
 	listenedMs: 199_000,
 	durationMs: 200_000,
 	endMs: 200_000,
@@ -173,6 +174,10 @@ const dnaOf = (over: Partial<SongDna> = {}): SongDna => ({
 	keyStrength: 0.21,
 	energy: 0.72,
 	energyCurve: new Array(32).fill(0.6),
+	bass: 0.55,
+	brightness: 0.4,
+	punch: 0.7,
+	fullness: 0.5,
 	...over,
 });
 
@@ -197,6 +202,28 @@ test("a song's DNA: kept for everyone who has that song (the first that could be
 	const theirs = (await tasteOf(cara, ac)).data;
 	const key = theirs.songs.find((s) => s.attachmentId === s2)!.songKey;
 	assert.deepEqual(theirs.dna.find((d) => d.songKey === key)?.dna.bpm, 124);
+	assert.equal(theirs.dna.find((d) => d.songKey === key)?.dna.punch, 0.7, "its color too");
+});
+
+test("a song's DNA from an older version: still served (its loudness, its beats) until a newer one replaces it", async () => {
+	const [ann, ben] = await Promise.all([newUser(srv.base, "Gus"), newUser(srv.base, "Hal")]);
+	const ab = conv(await befriend(ann, ben));
+	const s = await sendSong(ann, ab, { title: `Old Groove ${Date.now().toString(36)}`, artist: "Past" });
+	const key = (await tasteOf(ben, ab)).data.songs.find((x) => x.attachmentId === s)!.songKey;
+	// as an older app worked it out (no color)
+	const { bass: _b, brightness: _r, punch: _p, fullness: _f, ...old } = dnaOf({ bpm: 100 });
+	await db("", "songDna", "create", { data: { songKey: key, version: 1, dna: { ...old, version: 1 }, attachmentId: s, userId: ann.me.id } });
+	const before = (await tasteOf(ben, ab)).data.dna.find((d) => d.songKey === key)?.dna;
+	assert.equal(before?.version, 1);
+	assert.equal(before?.bpm, 100);
+	assert.equal(before?.punch, undefined);
+	// an older app cannot send one any more; the new one replaces it
+	assert.equal((await ben.post<"POST /api/music/dna">("/api/music/dna", { attachmentId: s, dna: { ...old, version: 1 } })).data.stored, false);
+	assert.equal((await ben.post<"POST /api/music/dna">("/api/music/dna", { attachmentId: s, dna: dnaOf() })).data.stored, true);
+	const after = (await tasteOf(ben, ab)).data.dna.find((d) => d.songKey === key)?.dna;
+	assert.equal(after?.version, DNA_VERSION);
+	assert.equal(after?.bass, 0.55);
+	assert.equal((await ben.post<"POST /api/music/dna">("/api/music/dna", { attachmentId: s, dna: dnaOf({ bass: 0.1 }) })).data.stored, false, "and stays");
 });
 
 test("an intro skipped again and again is remembered (how often lately, and to where)", async () => {
@@ -299,13 +326,13 @@ test("a report sent again (its answer was lost) teaches nothing twice", async ()
 	assert.equal((await report(a, [twice, twice])).data.accepted, 1);
 });
 
-test("the part they go back to is worked out quickly, however many jumps they made", async () => {
+test("the part they go back to is worked out without holding the server up, however many jumps they made", async () => {
 	const [a, b] = await Promise.all([newUser(srv.base, "Jay"), newUser(srv.base, "Jo")]);
 	const dm = conv(await befriend(a, b));
 	const song = await sendSong(a, dm, { title: `Loop ${seq}`, artist: "Many" });
 	await report(a, [listen(song, { seeks: [60_000] })]);
 	const row = await a.db<{ songKey: string; artistKey: string }>("listenEvent", "findFirst", { where: { userId: a.me.id, attachmentId: song } });
-	// half a year of a song played on repeat, jumping around in it each time (as many as are ever read)
+	// half a year of a song played on repeat, jumping around in it each time (more than are ever read)
 	const now = Date.now();
 	await a.db("listenEvent", "createMany", {
 		data: Array.from({ length: 5000 }, (_, i) => ({
@@ -330,10 +357,103 @@ test("the part they go back to is worked out quickly, however many jumps they ma
 			seeks: Array.from({ length: 10 }, (_, k) => 10_000 + ((i * 7919 + k * 104_729) % 180_000)),
 		})),
 	});
-	const t0 = Date.now();
-	const r = await tasteOf(a, dm);
-	const took = Date.now() - t0;
+	// while it works, the server still answers others at once: it is never held up (the old way of
+	// working the part out froze it for seconds). What the database takes depends on the machine.
+	let done = false;
+	const asked = tasteOf(a, dm).finally(() => {
+		done = true;
+	});
+	let slowest = 0;
+	while (!done) {
+		const t = Date.now();
+		await fetch(`${srv.base}/api/nothing-here`);
+		slowest = Math.max(slowest, Date.now() - t);
+		await sleep(25);
+	}
+	const r = await asked;
 	assert.equal(r.status, 200);
-	assert.ok(took < 3000, `the taste took ${took} ms (the server is held up while it works)`);
+	assert.ok(slowest < 1000, `another request waited ${slowest} ms while the taste was worked out (the server was held up)`);
 	assert.equal(r.data.favorites.length, 1);
+});
+
+test("a song loved for long, skipped once: mostly the day, not the song (its \"no\" counts a third); another song's skip counts in full", async () => {
+	const [a, b] = await Promise.all([newUser(srv.base, "Ivy"), newUser(srv.base, "Jon")]);
+	const chat = conv(await befriend(a, b));
+	const run = Date.now().toString(36);
+	const old = await sendSong(a, chat, { title: `Forever ${run}`, artist: "Kin" });
+	const other = await sendSong(a, chat, { title: `Someday ${run}`, artist: "Lux" });
+	// (made newest first: each moment a second further back) — the skips are the latest
+	const skips = [listen(old, { outcome: "next", listenedMs: 4000, endMs: 4000 }), listen(other, { outcome: "next", listenedMs: 4000, endMs: 4000 })];
+	const loved = [1, 2, 3, 4, 5].map(() => listen(old));
+	assert.equal((await report(b, loved)).data.accepted, 5);
+	const before = (await tasteOf(b, chat)).data.tastes.find((t) => t.songKey && t.completes === 5)!;
+	assert.equal((await report(b, skips)).data.accepted, 2);
+	const after = (await tasteOf(b, chat)).data.tastes;
+	const oldNow = after.find((t) => t.songKey === before.songKey)!;
+	const otherNow = after.find((t) => t.songKey !== before.songKey)!;
+	assert.ok(oldNow.neg - before.neg < 0.35 && oldNow.neg - before.neg > 0.2, `the loved one: a third of a "no" (${oldNow.neg - before.neg})`);
+	assert.ok(otherNow.neg > 0.75, `the other: a whole one (${otherNow.neg})`);
+	assert.equal(oldNow.skips, 1, "the skip itself is still counted");
+});
+
+test("the mood's memory: what evenings on the phone sounded like comes with a chat's memories; songs without a color teach it nothing; forgetting forgets it", async () => {
+	const [a, b] = await Promise.all([newUser(srv.base, "Kai"), newUser(srv.base, "Lea")]);
+	const chat = conv(await befriend(a, b));
+	const run = Date.now().toString(36);
+	const heavy = await sendSong(a, chat, { title: `Thunder ${run}`, artist: "Bass Co" });
+	const plain = await sendSong(a, chat, { title: `Plain ${run}`, artist: "None" });
+	assert.equal((await b.post<"POST /api/music/dna">("/api/music/dna", { attachmentId: heavy, dna: dnaOf({ energy: 0.8, bass: 0.9, brightness: 0.3, punch: 0.8, fullness: 0.6 }) })).data.stored, true);
+	assert.deepEqual((await tasteOf(b, chat)).data.moods, [], "nothing yet");
+	// four evenings on the phone heard through (hour 21); the colorless song teaches nothing
+	assert.equal((await report(b, [...[1, 2, 3, 4].map(() => listen(heavy)), listen(plain), listen(plain)])).data.accepted, 6);
+	const moods = (await tasteOf(b, chat)).data.moods;
+	const evening = moods.find((m) => m.part === "evening" && m.device === "phone");
+	assert.ok(evening, JSON.stringify(moods));
+	assert.equal(evening.points.length, 1, "only heard through: one point");
+	assert.deepEqual(evening.points[0]!.color, [0.8, 0.9, 0.3, 0.8, 0.6]);
+	assert.ok(evening.points[0]!.w > 0.2 && evening.points[0]!.w <= 0.5);
+	assert.ok(moods.some((m) => m.part === "evening" && m.device === null), "and on any device");
+	assert.ok(!moods.some((m) => m.part !== "evening"));
+	assert.equal((await b.del("/api/music/history")).status, 200);
+	assert.deepEqual((await tasteOf(b, chat)).data.moods, [], "forgotten");
+});
+
+test("a part of a song: sent as one's own message (one's note, nobody named), to this chat or another; a reply at a moment of a song", async () => {
+	const [a, b, c] = await Promise.all([newUser(srv.base, "Mia"), newUser(srv.base, "Ned"), newUser(srv.base, "Ola")]);
+	const ab = conv(await befriend(a, b));
+	const bc = conv(await befriend(b, c));
+	const fileId = await sendSong(a, ab, { title: `Drop ${Date.now().toString(36)}`, artist: "Wave" });
+	const page = (u: TestUser, convId: number) => u.get<"GET /api/conversations/:id/messages">(`/api/conversations/${convId}/messages`);
+	const songMsg = (await page(b, ab)).data.messages.find((m) => "attachment" in m && m.attachment?.id === fileId)!;
+	const text = (await b.post<"POST /api/messages">("/api/messages", { conversationId: ab, text: "hi", clientId: cid() })).data as LiveMessage;
+	type Sent = { status: number; data: LiveMessage };
+	const post = async (body: Record<string, unknown>): Promise<Sent> => (await b.req("POST", "/api/messages", { clientId: cid(), text: "", ...body })) as Sent;
+
+	// to another chat: a copy of the song, its part, Ned's note
+	const clip = await post({ conversationId: bc, forwardOf: songMsg.id, clip: { startMs: 72_000, endMs: 102_000 }, text: "this part 😭" });
+	assert.equal(clip.status, 201, JSON.stringify(clip.data));
+	assert.equal(clip.data.kind, "audio");
+	assert.deepEqual(clip.data.clip, { startMs: 72_000, endMs: 102_000 });
+	assert.equal(clip.data.text, "this part 😭");
+	assert.equal(clip.data.forwardedFrom, null, "nobody else named");
+	assert.ok(clip.data.attachment && clip.data.attachment.id !== fileId, "the song, copied for that chat");
+	const seen = (await page(c, bc)).data.messages.find((m) => m.id === clip.data.id);
+	assert.ok(seen && "clip" in seen && seen.clip?.endMs === 102_000, "Ola sees the part");
+	// and in the same chat
+	assert.equal((await post({ conversationId: ab, forwardOf: songMsg.id, clip: { startMs: 0, endMs: 5_000 } })).status, 201);
+
+	// what is refused: too long, too short, without a song, of something that is not a song
+	assert.equal((await post({ conversationId: bc, forwardOf: songMsg.id, clip: { startMs: 0, endMs: 40_000 } })).status, 400);
+	assert.equal((await post({ conversationId: bc, forwardOf: songMsg.id, clip: { startMs: 10_000, endMs: 12_000 } })).status, 400);
+	assert.equal((await post({ conversationId: bc, clip: { startMs: 0, endMs: 10_000 }, text: "x" })).status, 400);
+	const notSong = await post({ conversationId: bc, forwardOf: text.id, clip: { startMs: 0, endMs: 10_000 } });
+	assert.notEqual(notSong.status, 201);
+
+	// a reply at a moment of the song
+	const reply = await post({ conversationId: ab, replyToId: songMsg.id, replyAtMs: 83_000, text: "this exact second" });
+	assert.equal(reply.status, 201, JSON.stringify(reply.data));
+	assert.equal(reply.data.replyAtMs, 83_000);
+	assert.equal((await page(a, ab)).data.messages.find((m) => m.id === reply.data.id && "replyAtMs" in m)?.id, reply.data.id);
+	assert.notEqual((await post({ conversationId: ab, replyToId: text.id, replyAtMs: 1000, text: "no" })).status, 201, "a moment of a text: no");
+	assert.equal((await post({ conversationId: ab, replyAtMs: 1000, text: "no" })).status, 400, "a moment of nothing");
 });

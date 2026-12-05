@@ -250,6 +250,11 @@ model Message {
   replyToText    String?
   forwardedFrom  String?
   forwardedText  String?
+  /// a part of a song (a clip): from where to where in it (ms); its file is the song's copy
+  clipStartMs    Int?
+  clipEndMs      Int?
+  /// a reply to a song at one moment of it (ms)
+  replyAtMs      Int?
   createdAt      DateTime     @default(now())
   // every change (edit, delete, seen, pin, reaction, capsule opening) moves it,
   // so a client can ask for "what changed since" after being offline

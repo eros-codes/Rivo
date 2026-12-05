@@ -49,6 +49,7 @@ function hitBubble(h: SearchHit, meId: number | null): BubbleData {
 		scheduledFor: h.scheduledFor,
 		openedAt: h.openedAt,
 		reply: null,
+		clip: null,
 		forwardedFrom: null,
 		reactions: [],
 		sender: null,

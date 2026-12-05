@@ -21,7 +21,10 @@ export interface BubbleData {
 	isLocked: boolean;
 	scheduledFor: string | null;
 	openedAt: string | null;
-	reply: { id: number; label: string; text: string } | null;
+	/** `atMs`: a reply to a song at a moment of it */
+	reply: { id: number; label: string; text: string; atMs: number | null } | null;
+	/** a part of a song: from where to where in it (ms) */
+	clip: { startMs: number; endMs: number } | null;
 	forwardedFrom: string | null;
 	reactions: Reaction[];
 	/** in a group, someone else's message: who wrote it ("" while not known yet) */
@@ -92,7 +95,8 @@ export function fromMessage(m: LiveMessage, ctx: BubbleContext): BubbleData {
 		isLocked: m.isLocked,
 		scheduledFor: m.scheduledFor,
 		openedAt: m.openedAt,
-		reply: m.replyToId !== null ? { id: m.replyToId, label: replyLabel(m, ctx), text: plainText(m.replyToText ?? "") } : null,
+		reply: m.replyToId !== null ? { id: m.replyToId, label: replyLabel(m, ctx), text: plainText(m.replyToText ?? ""), atMs: m.replyAtMs ?? null } : null,
+		clip: m.clip ?? null,
 		forwardedFrom: m.forwardedFrom,
 		reactions: m.reactions,
 		sender: ctx.group && !mine && m.kind !== "service" ? { id: m.senderId, name: ctx.nameOf(m.senderId) } : null,
@@ -128,7 +132,8 @@ export function fromPending(p: Pending, ctx: BubbleContext): BubbleData {
 		isLocked: false,
 		scheduledFor: p.scheduledFor,
 		openedAt: null,
-		reply: p.replyTo ? { id: p.replyTo.id, label: p.replyTo.senderId === meId ? "You" : ctx.nameOf(p.replyTo.senderId), text: p.replyTo.text } : null,
+		reply: p.replyTo ? { id: p.replyTo.id, label: p.replyTo.senderId === meId ? "You" : ctx.nameOf(p.replyTo.senderId), text: p.replyTo.text, atMs: p.replyAtMs ?? null } : null,
+		clip: p.clip ?? null,
 		forwardedFrom: p.forwardedFrom,
 		reactions: [],
 		sender: null,

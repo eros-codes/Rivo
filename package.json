@@ -80,7 +80,10 @@
 	},
 	"overrides": {
 		"uuid": "^14.0.0",
-		"braces": "^3.0.3"
+		"braces": "^3.0.3",
+		"ws": "^8.23.1",
+		"effect": "^3.22.1",
+		"minimatch": "^10.2.7 || ^11.0.8"
 	},
 	"engines": {
 		"node": ">=22.18"
@@ -88,7 +91,7 @@
 	"allowScripts": {
 		"bcrypt": true,
 		"esbuild": true,
-		"prisma@7.10.0": true,
-		"@prisma/engines@7.10.0": true
+		"prisma@7.10.1": true,
+		"@prisma/engines@7.10.1": true
 	}
 }

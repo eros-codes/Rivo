@@ -87,7 +87,7 @@ textarea,
 	left: 1.5rem;
 	text-transform: uppercase;
 	letter-spacing: 0.1rem;
-	z-index: 101;
+	z-index: var(--z-chat-header);
 	user-select: none;
 }
 
@@ -110,7 +110,7 @@ textarea,
 		left: 0;
 		width: 100%;
 		height: 100dvh;
-		z-index: 300;
+		z-index: var(--z-panel);
 	}
 	.main-content {
 		flex-direction: column-reverse;
@@ -121,7 +121,7 @@ textarea,
 		position: fixed;
 		top: var(--viewport-top, 0);
 		left: 0;
-		z-index: 300;
+		z-index: var(--z-panel);
 	}
 }
 

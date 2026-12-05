@@ -29,7 +29,7 @@
 	max-width: calc(100% - 3rem);
 	display: flex;
 	gap: 0.5rem;
-	z-index: 500;
+	z-index: var(--z-dimming);
 	opacity: 1;
 	animation: toastIn 0.3s ease;
 	transition: opacity 0.15s ease;

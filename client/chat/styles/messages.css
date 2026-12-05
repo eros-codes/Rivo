@@ -198,7 +198,7 @@
 	flex-direction: column;
 	gap: 0.15rem;
 	box-shadow: var(--shadow);
-	z-index: 200;
+	z-index: var(--z-header);
 	min-width: 130px;
 }
 
@@ -250,7 +250,7 @@
 	display: flex;
 	flex-direction: row;
 	gap: 4px;
-	z-index: 10;
+	z-index: var(--z-raised);
 	pointer-events: none;
 }
 

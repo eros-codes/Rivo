@@ -2,7 +2,7 @@
   display: none;
   width: 13rem;
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-menu);
 
   border-radius: 1.5rem;
   overflow: hidden;

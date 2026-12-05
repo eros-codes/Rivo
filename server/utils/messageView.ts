@@ -136,6 +136,9 @@ export function serializeMessage(m: StoredMessage, viewerId: number | null, { no
 		createdAt: iso(m.createdAt),
 		updatedAt: iso(m.updatedAt || m.createdAt),
 	};
+	// a part of a song, a moment of one (not for a sealed capsule's recipient)
+	if (!hidden && m.clipStartMs != null && m.clipEndMs != null) out.clip = { startMs: m.clipStartMs, endMs: m.clipEndMs };
+	if (m.replyAtMs != null) out.replyAtMs = m.replyAtMs;
 	// the id the sending device gave it (lets that device match its pending copy)
 	if (isSender && m.clientId) out.clientId = m.clientId;
 	return out;

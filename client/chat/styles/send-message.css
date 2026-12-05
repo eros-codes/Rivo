@@ -164,7 +164,7 @@
     flex-direction: column;
     align-items: flex-end;
     gap: 0.5rem;
-    z-index: 502;
+    z-index: var(--z-composer-popup);
     animation: onetimeFadeIn 0.18s ease;
 }
 
@@ -234,7 +234,7 @@
 }
 
 .unblock-action-btn {
-	z-index: 250;
+	z-index: var(--z-list-section);
 	position: absolute;
 	bottom: var(--edge-bottom);
 	left: 50%;
@@ -282,7 +282,7 @@
 		transform 0.2s ease;
 }
 .chat-unavailable-notice {
-	z-index: 250;
+	z-index: var(--z-list-section);
 	position: absolute;
 	bottom: var(--edge-bottom);
 	left: 50%;
@@ -348,7 +348,7 @@ emoji-picker {
 	position: absolute;
 	bottom: calc(100% + 8px);
 	left: calc(var(--edge) + env(safe-area-inset-left, 0px));
-	z-index: 1000;
+	z-index: var(--z-menu);
 	width: 320px;
 	height: 380px;
 	box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
@@ -362,7 +362,7 @@ emoji-picker {
 	position: absolute;
 	bottom: calc(100% + 8px);
 	left: 0.5rem;
-	z-index: 1000;
+	z-index: var(--z-menu);
 	padding: 0.6rem 1rem;
 	border-radius: 1rem;
 	background: var(--header-color);
@@ -642,7 +642,7 @@ emoji-picker {
 .mention-suggestions {
 	position: absolute;
 	bottom: calc(100% + 0.4rem);
-	z-index: 60;
+	z-index: var(--z-composer-hint);
 	background-color: var(--header-color);
 	border: 1px solid var(--glass-border);
 	box-shadow: var(--light-shadow);

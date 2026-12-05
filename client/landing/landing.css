@@ -48,6 +48,17 @@
 }
 
 /* ── Variables ─────────────────────────────────────────────────────────── */
+/* Layers (z-index) of the landing and privacy pages, bottom to top. */
+:root {
+	--z-above-grain: 20; /* the download box and footer over the page's grain */
+	--z-privacy-nav: 100; /* the privacy page's top bar */
+	--z-nav: 1000; /* the top bar */
+	--z-nav-menu: 1001; /* its menu on a phone */
+	--z-grain: 9997; /* the film grain over the whole page (it lets clicks through) */
+	--z-cursor-ring: 99998; /* the custom cursor's ring */
+	--z-cursor: 99999; /* the custom cursor */
+}
+
 :root {
 	/* User-supplied theme tokens */
 	--background-color: #f7f0f0;
@@ -163,7 +174,7 @@ ol {
 	border-radius: 50%;
 	position: fixed;
 	pointer-events: none;
-	z-index: 99999;
+	z-index: var(--z-cursor);
 	transform: translate(-50%, -50%);
 	transition:
 		opacity 120ms linear,
@@ -180,7 +191,7 @@ ol {
 	border-radius: 50%;
 	position: fixed;
 	pointer-events: none;
-	z-index: 99998;
+	z-index: var(--z-cursor-ring);
 	transform: translate(-50%, -50%);
 	transition:
 		opacity 120ms linear,
@@ -214,7 +225,7 @@ body::after {
 	background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 512 512' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 	opacity: 0.028;
 	pointer-events: none;
-	z-index: 9997;
+	z-index: var(--z-grain);
 }
 
 /* ── Navbar ────────────────────────────────────────────────────────────── */
@@ -223,7 +234,7 @@ body::after {
 	top: 0;
 	left: 0;
 	right: 0;
-	z-index: 1000;
+	z-index: var(--z-nav);
 	padding: 1.5rem 5%;
 	display: flex;
 	align-items: center;
@@ -335,7 +346,7 @@ body::after {
 	background: rgba(9, 9, 9, 0.97);
 	backdrop-filter: blur(20px);
 	/* above the bar, so its menu button does not show through */
-	z-index: 1001;
+	z-index: var(--z-nav-menu);
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
@@ -1726,7 +1737,7 @@ footer {
 	}
 	.download-cta-wrap,
 	footer {
-		z-index: 20 !important;
+		z-index: var(--z-above-grain) !important;
 		position: relative !important;
 	}
 }

@@ -3,7 +3,7 @@
 	bottom: 0;
 	left: 0;
 	right: 0;
-	z-index: 9999;
+	z-index: var(--z-connection);
 	padding: 1rem;
 	background: linear-gradient(to top, rgba(0, 0, 0, 0.85), transparent);
 	display: flex;

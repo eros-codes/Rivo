@@ -15,7 +15,7 @@ import type { MediaKind } from "./media.ts";
 import type { RecordListens, SaveDna, SaveLove } from "./schemas/music.ts";
 import type { SongDna } from "./dna.ts";
 import type { SongLang } from "./listening.ts";
-import type { ArtistTaste, ListeningProfile, SongTaste } from "./shuffle.ts";
+import type { ArtistTaste, ListeningProfile, MoodMemory, SongTaste } from "./shuffle.ts";
 
 export type { MediaKind };
 
@@ -179,6 +179,10 @@ export interface LiveMessage {
 	signature: string | null;
 	/** a channel post: how many people have seen it (0 elsewhere) */
 	views: number;
+	/** a part of a song (its file is the song): from where to where in it (ms) */
+	clip?: { startMs: number; endMs: number } | null;
+	/** a reply to a song: the moment of it the reply is about (ms) */
+	replyAtMs?: number | null;
 	reactions: Reaction[];
 	createdAt: string;
 	updatedAt: string;
@@ -444,6 +448,8 @@ export interface MusicTaste {
 	favorites: { songKey: string; ms: number }[];
 	/** a group's or channel's songs heard through by several of its people: how many (never who) */
 	chatLoves: { attachmentId: number; listeners: number }[];
+	/** the mood each part of the day had lately, on each device (where a new sitting starts) */
+	moods: MoodMemory[];
 }
 
 /**

@@ -12,6 +12,7 @@ import { localPicture } from "../../services/outbox";
 import { openGallery, openViewer } from "./MediaViewer";
 import type { BubbleData } from "./bubbleData";
 import { clockDuration, VoicePlayer } from "./VoicePlayer";
+import { ClipCard } from "./ClipCard";
 import { prefersReducedMotion } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
 import { music, playSong, seek, songNames } from "../../services/music";
@@ -492,7 +493,7 @@ export function MessageMedia({ data, passive }: { data: BubbleData; passive: boo
 	}
 	if (a.kind === "image") return <Picture a={a} data={data} passive={passive} />;
 	if (a.kind === "video") return <Video a={a} data={data} passive={passive} />;
-	if (a.kind === "audio") return <Song a={a} data={data} passive={passive} />;
+	if (a.kind === "audio") return data.clip ? <ClipCard a={a} data={data} clip={data.clip} passive={passive} /> : <Song a={a} data={data} passive={passive} />;
 	if (a.kind === "voice") {
 		return (
 			<VoicePlayer

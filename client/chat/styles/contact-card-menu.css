@@ -12,7 +12,7 @@
 	position: absolute;
 	top: 0.6rem;
 	right: 0.6rem;
-	z-index: 10;
+	z-index: var(--z-raised);
 	width: 1.75rem;
 	height: 1.75rem;
 	border-radius: 50%;
@@ -39,7 +39,7 @@
 }
 .contact-menu-btn--back {
 	opacity: 1 !important;
-	z-index: 310;
+	z-index: var(--z-panel-control);
 	color: var(--text-secondary-color);
 }
 .contact-menu-btn--back:hover {
@@ -52,7 +52,7 @@
 	background: rgba(0, 0, 0, 0.3);
 	backdrop-filter: blur(5px);
 	-webkit-backdrop-filter: blur(5px);
-	z-index: 200;
+	z-index: var(--z-header);
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity 0.22s ease;
@@ -66,7 +66,7 @@
 	top: 50%;
 	left: 50%;
 	transform: translate(-50%, -50%);
-	z-index: 300;
+	z-index: var(--z-panel);
 	display: flex;
 	flex-direction: column;
 	justify-content: center;

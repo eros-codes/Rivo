@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decay, signalOf, songIdentity, type ListenInput } from "../../shared/listening.ts";
-import { chooseNext, newSession, planQueue, noteListen, scoreSong, type ArtistTaste, type ListeningProfile, type ShuffleContext, type ShuffleSong, type SongTaste } from "../../shared/shuffle.ts";
+import { chooseNext, colorOf, moodMemoryFor, moodMemoryOf, moodOf, moodRoles, moodTurned, moodWeight, newSession, planQueue, noteListen, scoreSong, spaceOf, type ArtistTaste, type ListeningProfile, type ShuffleContext, type ShuffleSong, type SongTaste } from "../../shared/shuffle.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 // a Wednesday evening, 2 December 2026, 20:00 (the listener's clock is given apart, as the app gives it)
@@ -129,16 +129,30 @@ test("just played: it waits a few hours however much it is loved", () => {
 	assert.ok(share(1) < 0.12, `ten minutes ago: rarely again (${share(1)})`);
 });
 
-test("never the same artist twice in a row; an artist skipped in this sitting waits", () => {
+test("never the same artist twice in a row; an artist steps back only when two of their songs were skipped in this sitting", () => {
 	const same = song(2, { artistKey: "a1" });
 	const c = ctx({ current: song(1), recentArtists: ["a1"] });
 	const share = tally([song(1), same, song(3)], [taste("s2", { pos: 6, neg: 0, long: 4 }), taste("s3")], c);
 	assert.ok(share(2) < 0.15, `the playing one's artist rarely follows it (${share(2)})`);
+	const skip = { pos: 0, neg: 0.8, love: 0 };
+	const other = song(5, { artistKey: "a5" });
+	const partsWith = (session: ReturnType<typeof newSession>) => scoreSong(other, taste("s5", { pos: 5, neg: 0 }), undefined, null, ctx({ session }), seeded(1)).parts;
+	// one of the artist's songs skipped (even twice): that song, not the artist
 	let session = newSession(NOW);
-	session = noteListen(session, { artistKey: "a5", lang: "latin" }, { pos: 0, neg: 0.8, love: 0 }, NOW);
-	session = noteListen(session, { artistKey: "a5", lang: "latin" }, { pos: 0, neg: 0.8, love: 0 }, NOW);
-	const skipped = tally([song(5), song(6)], [taste("s5", { pos: 5, neg: 0 }), taste("s6")], ctx({ session }));
-	assert.ok(skipped(5) < 0.15, `two of the artist's songs skipped just now (${skipped(5)})`);
+	session = noteListen(session, { artistKey: "a5", lang: "latin", key: "s50" }, skip, NOW);
+	session = noteListen(session, { artistKey: "a5", lang: "latin", key: "s50" }, skip, NOW);
+	assert.equal(partsWith(session).sessionSkips, undefined, "one song skipped says nothing of the artist");
+	// a second, different one: the artist steps back, a little
+	session = noteListen(session, { artistKey: "a5", lang: "latin", key: "s51" }, skip, NOW);
+	const two = partsWith(session).sessionSkips!;
+	assert.ok(two < 0 && two > Math.log(0.35), `two of their songs skipped: a little less (${two})`);
+	session = noteListen(session, { artistKey: "a5", lang: "latin", key: "s52" }, skip, NOW);
+	assert.ok(partsWith(session).sessionSkips! < two, "three: a little less again");
+	// one heard through: only a touch more
+	let loved = newSession(NOW);
+	loved = noteListen(loved, { artistKey: "a5", lang: "latin", key: "s53" }, { pos: 1, neg: 0, love: 1 }, NOW);
+	const touch = partsWith(loved).sessionLoves!;
+	assert.ok(touch > 0 && touch < Math.log(1.06), `a song heard through moves the artist only a touch (${touch})`);
 });
 
 test("the hour, the weekday: their evening song at evening; on Fridays, their Friday one", () => {
@@ -175,7 +189,7 @@ test("looking at the player: more new songs tried; restless or locked: what they
 	const fresh = (f: (id: number) => number) => f(2) + f(3) + f(4);
 	assert.ok(fresh(watching) > fresh(locked), `new ones: ${fresh(watching)} watching vs ${fresh(locked)} locked`);
 	let restless = newSession(NOW);
-	for (let i = 0; i < 3; i++) restless = noteListen(restless, { artistKey: `x${i}`, lang: "latin" }, { pos: 0, neg: 0.8, love: 0 }, NOW);
+	for (let i = 0; i < 3; i++) restless = noteListen(restless, { artistKey: `x${i}`, lang: "latin", key: `k${i}` }, { pos: 0, neg: 0.8, love: 0 }, NOW);
 	const calm = tally(songs, [fav], ctx(), { seed: 5 });
 	const after = tally(songs, [fav], ctx({ session: restless }), { seed: 5 });
 	assert.ok(after(1) > calm(1), `restless: the favorite more (${after(1)} vs ${calm(1)})`);
@@ -247,4 +261,128 @@ test("phase 3: the queue ahead — each song once, never the same artist twice i
 		}
 	}
 	assert.equal(planQueue(songs.slice(0, 2), new Map(), new Map(), null, ctx({ current: songs[0]! }), 5).length, 1, "as many as there are");
+});
+
+// ─── The mood (phase 3 of the music checklist: what they want to hear now, as sound) ───
+
+type Kind = "bassy" | "calm" | "bright";
+/** A chat's songs of three sounds: heavy and bassy, calm and soft, bright without bass. */
+function soundChat(): { songs: ShuffleSong[]; kind: (id: number) => Kind } {
+	const songs: ShuffleSong[] = [];
+	const kinds = new Map<number, Kind>();
+	const jitter = (i: number) => ((i * 37) % 10) / 100;
+	for (let i = 0; i < 30; i++) {
+		const k: Kind = i < 10 ? "bassy" : i < 20 ? "calm" : "bright";
+		const color =
+			k === "bassy"
+				? { energy: 0.75 + jitter(i), bass: 0.8 - jitter(i), brightness: 0.3, punch: 0.75, fullness: 0.6 }
+				: k === "calm"
+					? { energy: 0.2 + jitter(i), bass: 0.15, brightness: 0.25 + jitter(i), punch: 0.05, fullness: 0.2 }
+					: { energy: 0.55, bass: 0.1 + jitter(i), brightness: 0.85, punch: 0.15, fullness: 0.45 };
+		songs.push(song(100 + i, { dna: { bpm: 0, keyPc: 0, keyMinor: false, keyStrength: 0, ...color } }));
+		kinds.set(100 + i, k);
+	}
+	return { songs, kind: (id) => kinds.get(id)! };
+}
+const love = { pos: 1, neg: 0, love: 1 };
+const skipAtOnce = { pos: 0, neg: 0.8, love: 0 };
+const colorIn = (s: ShuffleSong) => colorOf(s.dna)!;
+
+/** The roles of the five places and what goes in them, many times over. */
+function plans(songs: ShuffleSong[], session: ReturnType<typeof newSession>, kind: (id: number) => Kind, n = 200) {
+	const space = spaceOf(songs.map(colorIn));
+	const mood = moodOf(session.mood, space);
+	const roles = moodRoles(mood, 5, songs.length);
+	const along: Record<Kind, number> = { bassy: 0, calm: 0, bright: 0 };
+	const asked: Record<Kind, number> = { bassy: 0, calm: 0, bright: 0 };
+	for (let seed = 0; seed < n; seed++) {
+		const plan = planQueue(songs, new Map(), new Map(), null, ctx({ session }), 5, seeded(seed), roles, mood);
+		plan.forEach((p, i) => (roles[i] === "probe" ? asked : along)[kind(p.song.id)]++);
+	}
+	const share = (r: Record<Kind, number>, k: Kind) => r[k] / Math.max(1, r.bassy + r.calm + r.bright);
+	return { roles, mood, along: (k: Kind) => share(along, k), asked: (k: Kind) => share(asked, k) };
+}
+
+test("the mood: bassy songs heard through and calm ones skipped at once — most of the queue goes with it, the rest asks something else (never the calm again)", () => {
+	const { songs, kind } = soundChat();
+	let s = newSession(NOW);
+	for (const id of [100, 101, 102]) s = noteListen(s, { artistKey: null, lang: "latin", key: `s${id}`, color: colorIn(songs[id - 100]!) }, love, NOW);
+	for (const id of [110, 111]) s = noteListen(s, { artistKey: null, lang: "latin", key: `s${id}`, color: colorIn(songs[id - 100]!) }, skipAtOnce, NOW);
+	const p = plans(songs, s, kind);
+	const along = p.roles.filter((r) => r === "mood").length;
+	assert.ok(along >= 2 && along <= 4, `two to four go with the mood (${p.roles.join(",")})`);
+	assert.ok(p.roles.includes("probe"), "one at least asks something else");
+	assert.ok(p.along("bassy") > 0.8, `with the mood: bassy (${p.along("bassy").toFixed(2)})`);
+	assert.ok(p.asked("calm") < 0.15, `the questions do not go back to what was just skipped (${p.asked("calm").toFixed(2)})`);
+	assert.ok(p.asked("bright") > 0.6, `they ask about something else: the bright ones (${p.asked("bright").toFixed(2)})`);
+});
+
+test("the mood moves on: after bassy ones, two bassy skipped at once and a bright one heard through — the queue turns to the bright", () => {
+	const { songs, kind } = soundChat();
+	const note = (s: ReturnType<typeof newSession>, id: number, signal: typeof love) => noteListen(s, { artistKey: null, lang: "latin", key: `s${id}`, color: colorIn(songs[id - 100]!) }, signal, NOW);
+	let s = newSession(NOW);
+	for (const id of [100, 101, 102]) s = note(s, id, love);
+	s = note(s, 103, skipAtOnce);
+	s = note(s, 104, skipAtOnce);
+	assert.ok(moodTurned(s), "two skipped at once in a row: the mood turned");
+	s = note(s, 120, love);
+	s = note(s, 121, love);
+	const p = plans(songs, s, kind);
+	assert.ok(p.along("bright") > 0.6, `now with the mood: the bright (${p.along("bright").toFixed(2)})`);
+	assert.ok(p.along("bassy") < 0.3, `the bassy step back (${p.along("bassy").toFixed(2)})`);
+});
+
+test("no mood yet: every place as before; a small chat: no questions; how sure it is decides how many go with it", () => {
+	const { songs } = soundChat();
+	const space = spaceOf(songs.map(colorIn));
+	assert.deepEqual(moodRoles(moodOf([], space), 5, 30), ["plain", "plain", "plain", "plain", "plain"]);
+	assert.equal(moodOf([{ color: colorIn(songs[0]!), w: 1 }], null), null, "fewer than four songs with a color: no sound space, no mood");
+	const sure = moodOf(Array.from({ length: 8 }, (_, i) => ({ color: colorIn(songs[i]!), w: 1 })), space)!;
+	assert.deepEqual(moodRoles(sure, 5, 30), ["mood", "mood", "mood", "mood", "probe"], "sure: four, and still one question");
+	const unsure = moodOf([{ color: colorIn(songs[0]!), w: 0.4 }], space)!;
+	assert.deepEqual(moodRoles(unsure, 5, 30), ["mood", "probe", "probe", "probe", "probe"], "unsure: one goes with it, the rest ask");
+	assert.deepEqual(moodRoles(sure, 5, 4), ["mood", "mood", "mood", "mood", "mood"], "four songs to choose from: no questions");
+	// a sitting starts where sittings like it ended, not sure of it
+	const started = newSession(NOW, [{ color: colorIn(songs[0]!), w: 3 }]);
+	assert.equal(started.mood[0]!.w, 0.5);
+	assert.ok(moodOf(started.mood, space)!.sure < 0.25);
+});
+
+test("what a listen says of the mood: heard through yes, skipped at once no, skipped near its end hardly anything; a song always skipped says little", () => {
+	assert.equal(moodWeight(love), 1);
+	assert.ok(moodWeight(skipAtOnce) < -1);
+	assert.ok(Math.abs(moodWeight({ pos: 0.4, neg: 0.1, love: 0.4 })) < 0.3, "skipped near its end");
+	assert.ok(moodWeight(skipAtOnce, 0.3) > -0.4, "a song they always skip: it is the song");
+	assert.equal(moodWeight(null), 0);
+	// a song without a color says nothing of the mood (but the rest of the sitting still learns)
+	const s = noteListen(newSession(NOW), { artistKey: "a1", lang: "latin", key: "s1", color: null }, skipAtOnce, NOW);
+	assert.equal(s.mood.length, 0);
+	assert.equal(s.felt[0], "skip");
+});
+
+test("the mood's memory: evenings on the phone were bassy (calm skipped) — a new evening sitting there starts there; long ago fades; another device falls back to any", () => {
+	const bassy = [0.8, 0.8, 0.3, 0.75, 0.6] as const;
+	const calm = [0.2, 0.15, 0.3, 0.05, 0.2] as const;
+	const evening = (days: number, h = 21) => NOW - days * DAY + (h - 20) * 60 * 60 * 1000;
+	const listens = [
+		...[1, 2, 3, 5].map((d) => ({ color: bassy, w: 1, at: evening(d), hour: 21, device: "phone" as const })),
+		...[1, 3, 4].map((d) => ({ color: calm, w: -1.1, at: evening(d), hour: 20, device: "phone" as const })),
+		// mornings, long ago: faded below what counts
+		...[200, 201, 202].map((d) => ({ color: calm, w: 1, at: evening(d, 9), hour: 9, device: "phone" as const })),
+	];
+	const memory = moodMemoryOf(listens, NOW);
+	const phone = moodMemoryFor(memory, 21, "phone");
+	const liked = phone.find((p) => p.w > 0)!;
+	const skipped = phone.find((p) => p.w < 0)!;
+	assert.ok(liked.color[1] > 0.7 && liked.w > 0.2 && liked.w <= 0.5, `heard through: the bassy (${JSON.stringify(liked)})`);
+	assert.ok(skipped.color[1] < 0.2 && skipped.w < -0.2, `skipped: the calm (${JSON.stringify(skipped)})`);
+	assert.deepEqual(moodMemoryFor(memory, 9, "phone"), [], "mornings long ago: forgotten");
+	assert.deepEqual(moodMemoryFor(memory, 21, "computer"), moodMemoryFor(memory.filter((m) => m.device === null), 21, "computer"), "the computer: what evenings were on any device");
+	assert.ok(moodMemoryFor(memory, 21, "computer").length > 0);
+	// a sitting starts from it: the queue leans to the bassy, unsure of it
+	const { songs, kind } = soundChat();
+	const p = plans(songs, newSession(NOW, phone), kind);
+	assert.ok(p.mood!.sure < 0.45, `a guess, not sure (${p.mood!.sure.toFixed(2)})`);
+	assert.ok(p.roles.filter((r) => r === "probe").length >= 3, "unsure: most places ask");
+	assert.ok(p.along("bassy") > 0.6, `what goes with it: bassy (${p.along("bassy").toFixed(2)})`);
 });

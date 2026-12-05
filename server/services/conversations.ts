@@ -202,9 +202,11 @@ export async function recordPlayed(messageId: number, convId: number, userId: nu
  */
 export async function pruneReceipts({ now = new Date(), client = prisma }: { now?: Date; client?: typeof prisma } = {}): Promise<{ deleted: number; trimmed: number }> {
 	const before = new Date(now.getTime() - RECEIPT_SEEN_DAYS * 24 * 60 * 60 * 1000);
-	const old = { message: { createdAt: { lt: before } }, seenAt: { not: null } };
+	const old = { message: { createdAt: { lt: before } } };
+	// an old receipt with nothing but a seen time goes (and one with nothing at all: a seen time
+	// taken off by a run that met it between its two steps); one with a listened-to time loses only its seen time
 	const deleted = await client.messageReceipt.deleteMany({ where: { ...old, playedAt: null } });
-	const trimmed = await client.messageReceipt.updateMany({ where: old, data: { seenAt: null } });
+	const trimmed = await client.messageReceipt.updateMany({ where: { ...old, seenAt: { not: null }, playedAt: { not: null } }, data: { seenAt: null } });
 	return { deleted: deleted.count, trimmed: trimmed.count };
 }
 

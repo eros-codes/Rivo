@@ -324,6 +324,28 @@ test("time capsule: hidden until due, opened with the full message", async () =>
 	assert.equal(live(forSender.message).text, "future secret");
 });
 
+test("a capsule from before someone joined a group that hides its history opens without reaching them", async () => {
+	const owner = await newUser(srv.base, "Una");
+	const g = await owner.post<"POST /api/groups">("/api/groups", { title: "Before you", userIds: [] });
+	assert.equal(g.status, 201);
+	const group = g.data.row.conversationId;
+	assert.equal((await owner.patch(`/api/groups/${group}`, { historyVisible: false })).status, 200);
+	const so = await owner.socket().ready;
+	const capsule = ok(await so.request("message:send", { conversationId: group, text: "old capsule", isTimeCapsule: true, scheduledFor: inMinutes(10) }));
+	const late = await newUser(srv.base, "Vic");
+	assert.equal((await owner.post(`/api/groups/${group}/members`, { userIds: [late.me.id] })).status, 200);
+	const sl = await late.socket().ready;
+	await owner.db("message", "update", { where: { id: capsule.message.id }, data: { scheduledFor: new Date(0).toISOString() } });
+	// it opens (its sender hears it) — and the one who joined later hears nothing of it
+	const opened = await so.waitFor("message:capsule:opened", (e) => e.messageId === capsule.message.id, 70_000);
+	assert.equal(live(opened.message).text, "old capsule");
+	await sleep(500);
+	assert.ok(!JSON.stringify(sl.events).includes("old capsule"), "a capsule from before their time opened for them");
+	assert.ok(!sl.events.some((e) => e.ev === "message:capsule:opened"));
+	so.close();
+	sl.close();
+});
+
 test("one-time message: gone after the reader leaves; both sides told", async () => {
 	const a = await newUser(srv.base, "Ray");
 	const b = await newUser(srv.base, "Sue");

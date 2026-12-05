@@ -1,7 +1,7 @@
 // Security: what live events carry, and to whom. A REST call cannot name
 // someone else's device to keep an event from it; a channel that hides its
 // history from people who join later does not hand them its old posts
-// through the events about those messages (an edit's text, a capsule opening);
+// through the events about those messages (an edit's text; a capsule opening: messages.test.ts);
 // a deleted message does not live on in the replies that quoted it.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,9 @@ import { cid, makeWorld, say, type World } from "./world.ts";
 let srv: TestServer;
 let w: World;
 before(async () => {
-	srv = await startServer({ ENABLE_CAPSULE_JOB: "1" });
+	// (no capsule job: only one test server opens capsules — messages.test.ts. Two on one
+	// database race for them, and the one that opens a capsule tells only its own connections)
+	srv = await startServer();
 	w = await makeWorld(srv.base);
 });
 after(async () => {
@@ -45,21 +47,18 @@ test("a group that hides its history: events about old messages do not reach who
 	const channel = c.data.row.conversationId;
 	assert.equal((await owner.patch(`/api/groups/${channel}`, { historyVisible: false })).status, 200);
 	const old = await say(w.annSocket, channel, "the old plan");
-	const capsule = ok(await w.annSocket.request("message:send", { conversationId: channel, text: "old capsule", clientId: cid(), isTimeCapsule: true, scheduledFor: new Date(Date.now() + 10 * 60_000).toISOString() }));
 	// someone joins later
 	const late = await newUser(srv.base, "Late");
 	assert.equal((await owner.post(`/api/groups/${channel}/members`, { userIds: [late.me.id] })).status, 200);
 	const s = await late.socket().ready;
 	await sleep(300);
-	// the owner changes the old post, reacts to it, pins it; the capsule opens
+	// the owner changes the old post, reacts to it, pins it (a capsule opening: messages.test.ts)
 	assert.ok((await w.annSocket.request("message:edit", { messageId: old.id, text: "the old plan, revised" })).success);
 	assert.ok((await w.annSocket.request("reaction:add", { messageId: old.id, emoji: "👍" })).success);
 	assert.ok((await w.annSocket.request("message:pin", { messageId: old.id })).success);
-	await owner.db("message", "update", { where: { id: live(capsule.message).id }, data: { scheduledFor: new Date(Date.now() - 1000) } });
-	await sleep(31_000);
+	await sleep(800);
 	const heard = JSON.stringify(s.events);
 	assert.ok(!heard.includes("the old plan"), "the edited text of a post before their time reached them");
-	assert.ok(!heard.includes("old capsule"), "a capsule from before their time opened for them");
 	assert.ok(!s.events.some((e) => JSON.stringify(e.data).includes(`"messageId":${old.id}`)), `events about a post before their time: ${s.events.map((e) => e.ev).join(",")}`);
 	// a new message does reach them
 	await say(w.annSocket, channel, "a new post");

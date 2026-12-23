@@ -3,7 +3,7 @@
 // person before the server would refuse. Plain values only (the app bundles
 // this file).
 
-export const MEDIA_KINDS = ["voice", "image", "file", "video", "audio"] as const;
+export const MEDIA_KINDS = ["voice", "note", "image", "file", "video", "audio"] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
 
 const MB = 1024 * 1024;
@@ -11,6 +11,7 @@ const MB = 1024 * 1024;
 /** The largest upload of each kind, in bytes (as the person's device sends it). */
 export const MEDIA_MAX_BYTES: Record<MediaKind, number> = {
 	voice: 15 * MB,
+	note: 25 * MB,
 	image: 10 * MB,
 	file: 50 * MB,
 	video: 100 * MB,
@@ -19,6 +20,8 @@ export const MEDIA_MAX_BYTES: Record<MediaKind, number> = {
 
 /** The longest voice message. */
 export const VOICE_MAX_MS = 10 * 60 * 1000;
+/** The longest video message ("note": the camera held up and spoken to, not a video picked from the phone). */
+export const NOTE_MAX_MS = 60 * 1000;
 /** The longest video or song (only a sanity bound: the size is the real limit). */
 export const MEDIA_MAX_DURATION_MS = 6 * 60 * 60 * 1000;
 
@@ -36,6 +39,7 @@ export const UPLOAD_ALIGN_BYTES = 64 * 1024;
 /** The types each kind may have. A plain file may be anything (it is only ever downloaded). */
 export const MEDIA_MIMES: Record<Exclude<MediaKind, "file">, readonly string[]> = {
 	voice: ["audio/webm", "audio/ogg", "audio/mp4", "audio/aac", "audio/mpeg"],
+	note: ["video/mp4", "video/webm"],
 	image: ["image/jpeg", "image/png", "image/webp"],
 	video: ["video/mp4", "video/webm", "video/quicktime"],
 	audio: ["audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg", "audio/webm", "audio/flac", "audio/wav", "audio/x-wav"],

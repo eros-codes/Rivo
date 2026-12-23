@@ -234,7 +234,7 @@ model Message {
   isTimeCapsule  Boolean      @default(false)
   scheduledFor   DateTime?
   openedAt       DateTime?
-  // what it is: "text" | "voice" | "image" | "video" | "file" | "audio"
+  // what it is: "text" | "voice" | "note" | "image" | "video" | "file" | "audio"
   // (the text, if any, is its caption)
   kind           String       @default("text")
   attachments    Attachment[]
@@ -296,7 +296,7 @@ model Attachment {
   conversationId Int
   // its place in the message (an album holds several)
   position       Int          @default(0)
-  // "voice" | "image" | "video" | "file" | "audio"
+  // "voice" | "note" (a video message) | "image" | "video" | "file" | "audio"
   kind           String
   // "uploading" while its pieces arrive, "ready" when whole
   status         String       @default("uploading")

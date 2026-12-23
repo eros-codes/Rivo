@@ -72,6 +72,7 @@ export const ONE_TIME_PREVIEW = "One-time message";
 /** What a file is called where its text would go (a list preview, a quote). */
 export const KIND_PREVIEW: Record<Exclude<MessageKind, "text">, string> = {
 	voice: "🎤 Voice message",
+	note: "📹 Video message",
 	image: "📷 Photo",
 	video: "🎬 Video",
 	file: "📎 File",

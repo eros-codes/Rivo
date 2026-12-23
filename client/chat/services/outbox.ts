@@ -68,7 +68,7 @@ function patchFile(clientId: string, index: number, patch: Partial<PendingFile>)
 export function localPicture(clientId: string, index = 0): string | null {
 	const f = uploads.get(clientId)?.[index]?.file;
 	if (!f) return null;
-	return f.kind === "video" || f.kind === "audio" ? (f.posterUrl ?? null) : f.url;
+	return f.kind === "video" || f.kind === "note" || f.kind === "audio" ? (f.posterUrl ?? null) : f.url;
 }
 
 /** All files of a message are on the server. */
@@ -121,7 +121,7 @@ async function startUpload(clientId: string, index: number): Promise<void> {
 function adoptLocal(f: LocalFile, a: { id: number }): void {
 	if (!f.url) return;
 	if (f.kind === "voice") adoptSound(a.id, f.url);
-	else if (f.kind === "video" || f.kind === "audio") {
+	else if (f.kind === "video" || f.kind === "note" || f.kind === "audio") {
 		// its poster is the message's poster; the video itself streams from the server
 		if (f.posterUrl) adoptPicture(-a.id, f.posterUrl);
 		const url = f.url;

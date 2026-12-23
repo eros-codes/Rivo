@@ -1,307 +1,83 @@
-# Ivy — همدم کوچک روی میز
+# Rivo
 
-**Ivy** یک ربات رومیزی شخصیت‌دار است که روی **ESP32-S3** ساخته شده. صورتش یک نمایشگر OLED است و با لمس، حرکت، صدا، موسیقی، دوربین و فرمان صوتی واکنش نشان می‌دهد. برای خودش زندگی روزمره دارد: غذا می‌خورد، حمام می‌کند، سرگرم کار خودش می‌شود و شب‌ها می‌خوابد. همه‌چیز **روی خود ربات و بدون اینترنت** اجرا می‌شود.
+*Conversations, uninterrupted.* A real-time messenger that feels soft, stays out of the way, and
+decides the small things for you: the chats that need you are in front, the rest step back by
+themselves.
 
-> طراحی و ساخت: آروین ثقفی — دانشجوی مهندسی کامپیوتر، دانشگاه تبریز
+React 19 in the browser (an installable web app), Express 5, Socket.IO and PostgreSQL on the server,
+TypeScript on both sides.
 
-این پروژه یک هسته‌ی مشترک C++ دارد که **هم روی ربات** (firmware) و **هم روی کامپیوتر** (شبیه‌ساز Qt و تست‌ها) اجرا می‌شود. یعنی هر رفتاری را می‌شود قبل از سخت‌افزار روی کامپیوتر دید و تست کرد.
+## What it does
 
----
+- **Active Chats.** A chat stays in front while its conversation is going: until you have read it, two
+  days while you owe an answer, an hour once you have answered. Then it goes back to your contacts, and
+  never while you are looking.
+- **Talking.** Text with formatting, replies, reactions, forwards, pins, search, voice and video
+  messages, photos and videos in albums, files. Messages written offline go out when the connection is
+  back.
+- **Its own ideas.** One-time messages, time capsules that open on a date you choose, a part of a song
+  sent as a message, a reply to a moment of a song.
+- **Music in the chat.** A player for the songs people send each other, with a shuffle that learns what
+  you love and what you are in the mood for.
+- **Groups and channels.** Roles and rights, invite links, public channels, who saw a message.
+- **People.** Found by @username, no phone number asked for; blocking, and a say in who sees you
+  online, who sees your email and who may write to you.
 
-## فهرست
-1. [قابلیت‌ها](#قابلیتها)
-2. [سخت‌افزار](#سختافزار)
-3. [بدنه](#بدنه)
-4. [ساختار پروژه](#ساختار-پروژه)
-5. [شروع سریع](#شروع-سریع)
-6. [کار با ربات](#کار-با-ربات)
-7. [فرمان‌های سریال](#فرمانهای-سریال)
-8. [شخصی‌سازی](#شخصیسازی)
-9. [عیب‌یابی](#عیبیابی)
+## Privacy, plainly
 
----
+Messages and files are encrypted where they are stored (AES-256-GCM, a key for each, wrapped by a key
+that can be rotated) and on their way (HTTPS). Rivo is **not** end-to-end encrypted: the server can
+decrypt what it stores. How it works: [`server/ENCRYPTION.md`](server/ENCRYPTION.md).
 
-## قابلیت‌ها
+## Getting started
 
-### شخصیت و حافظه
-- **حال درونی** (شادی، انرژی، هیجان) که با هر اتفاق عوض می‌شود و روی چهره و صداها اثر می‌گذارد.
-- **صمیمیت:** با ناز و بازی بالا می‌رود و بعد از خاموش شدن هم یادش می‌ماند.
-- **سلام صبحگاهی** با اولین توجه هر روز، و **دلتنگی** بعد از چند ساعت بی‌توجهی («دلم برات تنگ شده بود!»).
-- **عادت کردن:** بار اول از صدای بلند می‌پرد، بعد کمتر، بعد فقط پلک می‌زند.
-- **انیمیشن تولد** «hello, world» در اولین روشن شدن.
+You need Node 22.18 or newer and PostgreSQL.
 
-### لمس (دو پد TTP223: سر و پشت)
-- لمس کوتاه، ناز کردن (با جایزه: سرخ شدن و قلب)، قلقلک (لمس سر و پشت پشت سر هم).
-- دو ضربه روی سر یا پشت، ابزارها را باز می‌کند (پایین‌تر را ببین).
-- آزار دادن (لمس‌های زیاد پشت سر هم): اول گیج، بعد کلافه.
-
-### حرکت (BMI160)
-- تکان آرام و شدید، ضربه، **پرت شدن به هوا** («Whee!»)، **افتادن**، وارونه شدن.
-- **چشم‌های جاذبه‌دار:** ربات را کج کنی، چشم‌ها به سمت پایین سُر می‌خورند.
-
-### دوربین (فقط حرکت)
-- دنبال کردن آدم با چشم، فهمیدن آمدن و رفتن.
-- **قایم‌باشک:** دست روی دوربین بگذاری منتظر می‌ماند، برداری «پیدات کردم!».
-- هیچ تصویری ذخیره یا ارسال نمی‌شود.
-
-### صدا و موسیقی (میکروفون INMP441)
-- **تشخیص آهنگ:** آهنگ واقعی را از حرف زدن، پنکه، قدم و صدای اتاق جدا می‌کند و با ضرب آهنگ می‌رقصد. در اوج آهنگ تکان‌هایش دوبرابر می‌شود.
-- از **صدای ناگهانی** (دست زدن، مشت روی میز) می‌پرد.
-- صداهای خودش (حدود ۲۵ صدای سنتزشده) با PWM و ترانزیستور پخش می‌شوند.
-
-### فرمان صوتی: «Hey Ivy»
-بگو **«Hey Ivy»**: علامت «!» بین چشم‌ها ظاهر می‌شود و می‌گوید «ووی؟». بعد یکی از این فرمان‌ها را به انگلیسی بگو:
-
-| فرمان | کار |
-|---|---|
-| what time is it | ساعت |
-| roll the dice / flip a coin | دو تاس / شیر یا خط |
-| stop the timer | لغو تایمر |
-| dance | می‌رقصد |
-| go to sleep | خمیازه و خواب |
-| i love you | سرخ می‌شود، قلب |
-| hello / how are you | سلام / نشان می‌دهد حالش چطور است |
-| time to eat، eat breakfast/lunch/dinner، eat pizza (toast، an egg، cereal، kebab، noodles، a burger، soup، salad) | غذا |
-| take a bath | حمام |
-| read a book / drink some tea / start coding | سرگرمی‌ها |
-| draw something، draw a house (a cat، a flower، the sun، a heart، yourself، a car) | نقاشی |
-| look at me | چند ثانیه نگاهت می‌کند |
-
-فرمانی را که نفهمد، با صورت گیج و علامت «?» جواب می‌دهد. تشخیص فرمان کاملاً روی خود ربات انجام می‌شود (ESP-SR، WakeNet و MultiNet7).
-
-### «Hey Ivy» و دو بار دست زدن: آهنگ
-بعد از «Hey Ivy»، به‌جای فرمان **دو بار پشت سر هم دست بزن**، با فاصله‌ی حدود نیم ثانیه. ربات یک تکه آهنگ ضبط‌شده پخش می‌کند. عینک آفتابی از بالای صفحه روی چشم‌هایش می‌افتد و تا آخر آهنگ **کول** می‌رقصد.
-
-### ابزارها
-ساعت، تایمر، کرنومتر، دو تاس و شیر یا خط، همه با لمس یا صدا.
-
-### زندگی روزمره
-- **خواب با تو:** بعد از ساعت ۲۳ چراغ را خاموش کنی، می‌خوابد. از نیمه‌شب خواب‌آلود است و از ساعت ۲ در هر حالت می‌خوابد. ۸ ساعت بعد سرحال بیدار می‌شود. وقتی کسی دور و برش نیست، روز هم چرت می‌زند.
-- **بیدار کردن:** ناز کردن یعنی بیدار شدن خوب. ضربه یا تکان شدید یعنی بیدار شدن بد: عصبانی و نیمه‌خواب، تا وقتی نازش کنی.
-- **سه وعده غذا** با ۹ غذای مختلف، لقمه‌به‌لقمه، و بعدش مسواک. گاهی یک آروغ کوچک هم می‌زند (و خجالت می‌کشد).
-- **حمام** یک شب درمیان: حباب، آواز و خودتکاندن.
-- **سرگرمی‌ها:** کدنویسی، کتاب، چای و نقاشی (۷ نقاشی).
-- **سکسکه**، گاه‌به‌گاه.
-
-### تولد
-روز تولد صاحبش را به **تقویم شمسی** یک بار می‌پرسد (با لمس تنظیم می‌شود). آن روز جشن می‌گیرد: کیک، آهنگ تولد، و شمع‌هایی که باید رویشان فوت کنی (فوت را با میکروفون تشخیص می‌دهد).
-
-### باتری
-درصد باتری را می‌خواند. باتری که کم شود هشدار می‌دهد و باتری بحرانی را با deep sleep حفظ می‌کند.
-
----
-
-## سخت‌افزار
-
-### قطعه‌ها
-| قطعه | کار |
-|---|---|
-| **ESP32-S3-CAM (HW-679، N16R8)** با دوربین OV2640 | مغز ربات، ۱۶MB فلش و ۸MB PSRAM |
-| **OLED ۱٫۳ اینچ** (SH1106، I2C) | صورت |
-| **BMI160** | شتاب‌سنج و ژیروسکوپ |
-| **ADS1115** | ورودی آنالوگ: نور، باتری، لمس پشت |
-| **DS3231** | ساعت |
-| **INMP441** | میکروفون دیجیتال (I2S) |
-| **دو TTP223** | لمس سر و پشت |
-| **LDR** + مقاومت 10k | نور اتاق |
-| **بلندگو ۳ سانتی** (8Ω، 2W) + **IRLZ44N** | صدا |
-| **موتور ویبره‌ی سکه‌ای** + **2N3904** | لرزش |
-| **باتری LiPo 2000mAh** + **شارژر TP4056 (USB-C)** + **کلید** + **بوست MT3608** | برق |
-
-### برق
-باتری ← شارژر ← کلید ← MT3608 (تنظیم‌شده روی **۵ ولت**) ← ورودی VCC برد ESP و بلندگو.
-
-رگولاتور خود ESP خط **3.3V** را برای ماژول‌ها می‌سازد. کلید بین شارژر و بوستر است، پس ربات خاموش هم شارژ می‌شود. یک خازن 470µF و یک خازن 10nF روی خط 5V هستند.
-
-### پین‌ها
-| پین ESP | به |
-|---|---|
-| 41 / 40 | SDA / SCL مشترک: OLED، BMI160، ADS1115، DS3231 |
-| 14 / 19 / 20 | میکروفون: SCK / WS / SD (پایه‌ی **L/R میکروفون به GND**) |
-| 39 | خروجی TTP سر |
-| 38 | بلندگو: ← 100Ω ← گیت IRLZ44N (10k از گیت به GND). درین به منفی بلندگو، مثبت بلندگو به 5V، و 1N5819 دو سر بلندگو |
-| 47 | موتور: ← 1k ← بیس 2N3904. کلکتور به منفی موتور، مثبت موتور به 3.3V، و 1N4148 دو سر موتور |
-| ADS A0 | LDR (3.3V ← LDR ← A0 ← 10k ← GND) |
-| ADS A1 | باتری بعد از کلید: ← 100k ← A1 ← 100k ← GND |
-| ADS A2 | خروجی TTP پشت |
-| RST / 0 | دکمه‌های RESET و BOOT روی پرفبورد |
-
-- آدرس‌های I2C: OLED `0x3C`، ADS1115 `0x48`، DS3231 `0x68`، BMI160 `0x69` (SAO و CS به 3.3V).
-- پایه‌های 38، 39 و 40 به اسلات کارت SD هم وصل‌اند، پس **کارت SD داخل برد نگذار.**
-- تعریف پین‌ها در `firmware/src/config/Pins.h` است.
-
-### پرفبورد
-مدار روی **دو پرفبورد روی هم** بسته شده: برد ESP روی طبقه‌ی بالا، و بقیه‌ی قطعه‌ها روی طبقه‌ی پایین. نقشه‌ی سوراخ‌به‌سوراخ، ترتیب لحیم و نمای سه‌بعدی در `hardware/perfboard/` است (`perfboard.html` را در مرورگر باز کن). طراحی PCB با KiCad هم در `hardware/pcb/` است.
-
----
-
-## بدنه
-
-بدنه در Blender با یک اسکریپت پایتون ساخته می‌شود (`Body/desk_companion_body.py` و `Body/DeskCompanion_Body.blend`). سر و صورت یک قطعه‌اند و بدنه گلابی‌شکل است. دست‌ها با مفصل گوی و کاسه می‌چرخند و پاها با یک قفل فنری در حالت ایستاده و نشسته (۹۰ درجه) قفل می‌شوند.
-
-- **پرینت:** PLA، ارتفاع لایه‌ی ۰٫۱۲ تا ۰٫۱۶، سه خط دیواره.
-  - پاها ایستاده روی کف پا، بدون ساپورت.
-  - داخل کاسه‌ی مفصل، زبانه‌ی قفل پا و سوراخ‌های مخروطی کمر ساپورت نخورد.
-- **خروجی STL:** در اسکریپت مقدار `EXPORT_DIR` را روی یک پوشه بگذار و اسکریپت را اجرا کن.
-- **قطعه‌های خریدنی:**
-  - پاها: پیچ M3×45، مهره‌ی ماسوره‌دار M3، دو واشر تخت.
-  - شانه‌ها: دو میله‌ی ۳ میلی‌متری حدود ۱۲ میلی‌متری.
-  - وزنه‌ی کف پا: اختیاری.
-
----
-
-## ساختار پروژه
-
-| مسیر | محتوا |
-|---|---|
-| `lib/robot_core/src/` | **هسته**، بدون وابستگی به سخت‌افزار. همه‌ی منطق ربات این‌جاست |
-| `…/behavior/` | شخصیت: وضعیت‌ها، حال درونی، واکنش‌ها، روزمرگی |
-| `…/display/` | رندر چهره، حالت‌ها، ابزارها، انیمیشن تولد |
-| `…/audio/` | تشخیص آهنگ (FFT)، تشخیص دست زدن، سنتز صدا، آهنگ ضبط‌شده |
-| `…/vision/` | دید: حرکت، نور، دنبال کردن آدم |
-| `…/sensing/`، `…/haptics/`، `…/ui/`، `…/voice/` | ضربه و تکان، الگوهای لرزش، ژست‌های لمسی و ابزارها، فهرست فرمان‌های صوتی |
-| `…/config/Config.h` | همه‌ی عددهای قابل تنظیم رفتار |
-| `firmware/` | پروژه‌ی PlatformIO برای ESP32-S3: درایورها، تسک‌ها، فرمان صوتی، کنسول سریال |
-| `sim/` | شبیه‌ساز دسکتاپ (Qt 6 یا Qt 5) |
-| `tests/` | ۳۴۶ تست واحد |
-| `tools/cpp/`، `tools/python/` | ابزارها: خروجی صداها، گالری چهره، ارزیابی آهنگ و دید، نمودار زنده‌ی سنسورها، تنظیم ساعت، ساخت آهنگ |
-| `hardware/` | پرفبورد و PCB |
-| `Body/` | بدنه (Blender) |
-
----
-
-## شروع سریع
-
-### ۱. شبیه‌ساز (بدون هیچ قطعه‌ای)
 ```bash
-cmake -S . -B build
-cmake --build build -j
-./build/sim/robot_sim            # ویندوز: build\sim\robot_sim.exe
+cp .env.example .env           # then fill in its "Required" section
+npm run gen-kek                # prints an encryption key: KEK_V1 in .env
+npm install
+npx prisma migrate deploy
+npm run build
+npm start                      # http://localhost:3000
 ```
-راه دیگر: `CMakeLists.txt` ریشه را در **Qt Creator** باز کن و `robot_sim` را اجرا کن. اگر CMake گفت Qt پیدا نشد، مسیرش را بده، مثلاً `-DCMAKE_PREFIX_PATH=C:/Qt/6.7.2/mingw_64`.
 
-همه‌ی کارها با دکمه‌های کنار پنجره شدنی است: لمس، تکان، پرت کردن، آدم جلوی دوربین، چراغ، آهنگ، فرمان صوتی و پرش زمان. دکمه‌ی «تست خودکار» همه‌ی قابلیت‌ها را خودش امتحان می‌کند (`robot_sim --selftest`).
+To work on it, `npm run dev` rebuilds the client and restarts the server as files change.
+`npm run db:seed` fills an empty database with people, chats, groups and channels to try it with
+(sign in as `arvin` / `rivo1234`). For development only: `npm run db:seed -- --wipe` deletes everything
+first.
 
-### ۲. تست‌ها
+## Tests
+
 ```bash
-./build/robot_tests              # همه
-./build/robot_tests Voice        # فقط تست‌هایی که اسمشان Voice دارد
+npm run check                      # all of it, before a commit
+npm run typecheck && npm run lint
+npm run test:unit                  # no database needed
+npm run test:api                   # needs TEST_DATABASE_URL, a database used only for tests
+npm run build && npm run test:e2e  # in a browser (once: npx playwright install chromium)
+npm run loadtest                   # many people chatting at once, measured (not part of check)
 ```
 
-### ۳. Firmware روی ربات
-1. VS Code و افزونه‌ی **PlatformIO IDE** را نصب کن. **فقط پوشه‌ی `firmware/`** را باز کن.
-2. یک مبدل USB-سریال (مثلاً برد D1) را به پدهای PROG پرفبورد وصل کن: TX، RX، GND. اگر آپلود نشد، جای TX و RX را عوض کن.
-3. **BOOT را نگه دار، RESET را بزن، BOOT را ول کن.** بعد Upload را بزن. مدل‌های صوتی هم با هر آپلود نوشته می‌شوند، برای همین آپلود حدود یک دقیقه بیشتر طول می‌کشد.
-4. بعد از آپلود **RESET** را بزن. Monitor (دوشاخه) را روی **115200** باز کن.
+85 unit, 179 API and 74 browser tests. They also run on every push, in GitHub Actions, the browser
+ones in Firefox and WebKit too.
 
-بار اول PlatformIO پلتفرم pioarduino (Arduino-ESP32 3.x) را خودش دانلود می‌کند. لاگ مانیتور در `firmware/logs/` هم ذخیره می‌شود.
+## Where things are
 
-### بوت
-در هر روشن شدن، ربات گزارش قطعه‌ها را چاپ می‌کند:
-```
-=== Desk Robot — update 44 ===
-  OLED (0x3C)                    OK
-  BMI160                         OK
-  DS3231 (0x68)                  OK
-  microphone, light, battery, back pad:
-    ADS1115 (0x48) OK
-    light    A0  1.31 V
-    battery  A1  1.95 V
-    back pad A2  0.00 V
-    mic      INMP441 OK (SCK 14, WS 19, SD 20)
-  touch head (TTP223, GPIO 39)   OK
-  touch back (TTP223, ADS A2)    OK
-  ...
-voice: ready - "Hey Ivy" + 122 phrases for 35 commands
-```
-نبودن هر قطعه مشکلی ایجاد نمی‌کند و ربات با بقیه‌ی قطعه‌ها کار می‌کند. موقع روشن شدن به پدهای لمسی دست نزن، چون در نیم ثانیه‌ی اول کالیبره می‌شوند.
-
----
-
-## کار با ربات
-
-### لمس
-| کار | نتیجه |
+| Folder | What is in it |
 |---|---|
-| لمس کوتاه سر | پلک و «بوپ» |
-| نگه داشتن دست روی سر یا پشت | ناز: صورت خندان. حدود ۳ ثانیه سرخ می‌شود و حدود ۶ ثانیه قلب درمی‌آورد |
-| سر و پشت، تند و پشت سر هم | قلقلک |
-| دو ضربه روی **سر** | ابزار بعدی: ساعت ← تنظیم تایمر ← کرنومتر ← صورت |
-| دو ضربه روی **پشت** | تاس ← شیر یا خط ← صورت |
-| داخل تایمر | سر: ۵ دقیقه بیشتر، پشت: ۵ دقیقه کمتر، نگه داشتن سر: شروع |
-| داخل کرنومتر | سر: شروع یا توقف، پشت: دور، نگه داشتن سر (وقتی ایستاده): صفر |
-| نگه داشتن سر روی صفحه‌ی ساعت | تنظیم ساعت (سر: یکی بیشتر، پشت: یکی کمتر، نگه داشتن: مرحله‌ی بعد و ذخیره) |
-| نگه داشتن سر ۲ ثانیه وقتی تایمر کار می‌کند | لغو تایمر |
+| `client/` | the app: sign-in, chat, landing page, service worker |
+| `server/` | the API, the live connection, encryption, background jobs |
+| `shared/` | what both sides agree on: the data's shape, the live events, the schemas every input is checked against |
+| `prisma/` | the database schema, its migrations, the sample data |
+| `tests/` | unit, API, browser and load tests |
+| `docs/` | how it is built and run |
 
-اگر ۵ ثانیه کاری نکنی، ابزار بسته می‌شود و صورت برمی‌گردد. کرنومتری که در حال کار است باز می‌ماند.
+## Documentation
 
-### صدا
-- **«Hey Ivy»** و بعد یک فرمان (جدول بالا).
-- **«Hey Ivy»** و بعد **دو بار دست زدن**: آهنگ و عینک آفتابی. بعد از تمام شدن «ووی؟» دست بزن، با فاصله‌ی ۰٫۲ تا ۰٫۹ ثانیه، محکم و تا حدود یک متری ربات.
-- برایش آهنگ پخش کن تا با ضرب برقصد.
+- [Architecture](docs/ARCHITECTURE.md): how everything works and why
+- [Conversations](docs/CONVERSATIONS-V2.md): direct chats, groups and channels on one foundation
+- [The music brain](docs/MUSIC-BRAIN.md): how the shuffle learns
+- [Encryption](server/ENCRYPTION.md): keys, rotation, Vault
+- [Deploying](docs/DEPLOY.md): Rivo on an Ubuntu server, with HTTPS, updates and backups
 
----
-
-## فرمان‌های سریال
-در Serial Monitor (115200) بنویس. بزرگی و کوچکی حروف فرقی ندارد.
-
-| فرمان | کار |
-|---|---|
-| `T=2026-11-21 15:10:00` | تنظیم ساعت (یا `tools/python/set_rtc.py`) |
-| `BDAY` / `BDAY=8-11` / `BDAY=0` | تولد به شمسی: نشان بده / تنظیم کن (ماه-روز) / فراموش کن |
-| `PARTY` / `BLOW` | جشن تولد همین الان / فوت مصنوعی روی شمع‌ها |
-| `STATUS` / `MEMORY` / `FORGET` | وضعیت و لاگ / صمیمیت و روزها / پاک کردن حافظه |
-| `CAL=1` / `CAL=0` | جریان مقادیر خام سنسورها (برای `serial_plot.py`) / توقف |
-| `NOSLEEP=1` / `NOSLEEP=0` | خاموش و روشن کردن خواب سبک شبانه (موقع دیباگ) |
-| `TAP` / `PET` | لمس یا ناز مصنوعی |
-| `HELLO` | انیمیشن تولد |
-| `SOLO` / `HICCUP` / `CLAP` | سرگرمی همین الان / سکسکه / صدای بلند مصنوعی |
-| `MEAL` / `MEAL=B\|L\|D` / `BATH` / `ROUTINE` | غذا / حمام / زمان‌های امروز |
-| `SONG` | آهنگ با عینک (مثل «Hey Ivy» و دو بار دست) |
-| `SOUNDS` / `LOUD=0.5` | همه‌ی صداها / بلندی صدا (0.02 تا 1) |
-| `VOICE` / `VOICELIST` / `VTHR=0.2` | آمار فرمان صوتی و دست زدن / همه‌ی عبارت‌ها / آستانه‌ی اطمینان |
-| `I2C` | کدام قطعه روی کدام آدرس جواب می‌دهد |
-| `BUZZ` | موتور ویبره یک ثانیه با تمام قدرت |
-| `CAM` / `SNAP` / `AE=-2..2` / `CAMFLIP` / `CAMMIRROR` | تصویر دوربین به‌صورت متن / فریم خام / نوردهی / چرخاندن تصویر |
-| `MIC` / `MIC=1.5` | حساسیت میکروفون برای آهنگ، دست زدن و فوت؛ ۱ = عادی، ۰٫۵ تا ۴ (یادش می‌ماند) |
-| `VMIC` / `VMIC=1.5` | حساسیت میکروفون برای فرمان صوتی؛ ۱ = عادی، ۰٫۵ تا ۴ (یادش می‌ماند) |
-| `IMUCAL` / `IMUCAL=0` | کالیبره‌ی شتاب‌سنج (ایستاده و بی‌حرکت؛ یادش می‌ماند) / برگشت به پیش‌فرض |
-| `SHAKE` / `SHAKE=0.35` | آستانه‌ی تکان آرام بر حسب g (تا ریست) |
-| `ROTATE 90` / `ROTATE -90` / `ROTATE 0` | چرخش تصویر دوربین: ساعتگرد / پادساعتگرد / بدون چرخش (یادش می‌ماند) |
-| `SLEEPLOG` | دفترچه‌ی خواب شب (هر ۱۰ دقیقه) |
-| `MEM` | حافظه‌ی آزاد |
-| `LIGHT=0..1` / `SLEPT=8` / `IDLE=10` / `TESTMODE=1` / `UNHEARD` | فرمان‌های تست |
-
----
-
-## شخصی‌سازی
-
-| می‌خواهی… | کجا |
-|---|---|
-| رفتار، زمان‌ها و آستانه‌ها | `lib/robot_core/src/config/Config.h` |
-| شکل چهره‌ها | `lib/robot_core/src/display/FacePresets.cpp` |
-| صداها | `lib/robot_core/src/audio/SoundLibrary.cpp` |
-| **آهنگِ دو بار دست زدن** | `python tools/python/make_song_clip.py آهنگ.mp3` (لازم: ffmpeg و numpy)، بعد آپلود. هر ثانیه ۳۲KB فلش می‌گیرد |
-| فرمان‌های صوتی و شکل‌های گفتنشان | `lib/robot_core/src/voice/VoiceCommands.cpp` |
-| الگوهای لرزش | `lib/robot_core/src/haptics/HapticPatterns.cpp` |
-| واکنش به هر رویداد | `lib/robot_core/src/behavior/BehaviorEngine.cpp` |
-| پین‌ها | `firmware/src/config/Pins.h` |
-| تنظیمات سخت‌افزار (نوع OLED، حساسیت میکروفون، بلندی صدا…) | `firmware/src/config/FirmwareConfig.h` |
-
-هر تغییری در `lib/robot_core` هم در ربات و هم در شبیه‌ساز اعمال می‌شود. بعد از تغییر، تست‌ها را اجرا کن.
-
----
-
-## عیب‌یابی
-
-| مشکل | چه کنی |
-|---|---|
-| قطعه‌ای در بوت `NOT FOUND` است | سیم‌ها را با بوق مولتی‌متر چک کن. `I2C` نشان می‌دهد کدام قطعه‌ی I2C جواب می‌دهد |
-| میکروفون `OK` است ولی صدا نمی‌شنود | با `CAL=1`، اولین عدد خط `MIC` در سکوت باید حدود ‎-60 تا ‎-45 باشد. اگر روی ‎-120 مانده، پایه‌ی **L/R** را به GND وصل کن |
-| «Hey Ivy» را نمی‌گیرد | با `VOICE` ببین چه شنیده. با `VTHR=` آستانه را کم کن |
-| دست زدن را نمی‌گیرد | بعد از «ووی؟» دست بزن، محکم‌تر و نزدیک‌تر. `VOICE` تعداد دست‌های شنیده‌شده را نشان می‌دهد |
-| صدا خیلی بلند یا آرام است | با `LOUD=` امتحان کن. عددی که خوب بود را در `kSpeakerSwing` بگذار |
-| تصویر OLED درهم است | در `FirmwareConfig.h` مقدار `kOledType` را `SSD1306` کن |
-| ساعت اشتباه است | `T=` یا `set_rtc.py`. اگر DS3231 نیست، ساعت از ۱۲:۰۰ شروع می‌شود |
-| ربات بی‌دلیل ریست یا هنگ می‌کند | لاگ `firmware/logs/` را نگاه کن (خطاها با فایل و خط چاپ می‌شوند). سیم‌های TX و RX مبدلی را که برقش قطع است جدا کن |
-| TTPها خودبه‌خود لمس حس می‌کنند | سیم‌هایشان را از سیم‌های SCK و WS میکروفون دور کن و موقع روشن شدن به پدها دست نزن |
+Designed and built by Arvin Saghafi.

@@ -21,7 +21,8 @@ export interface Recorded {
 export interface Recording {
 	/** loudness so far, 0–1, one value per ~60 ms */
 	levels: () => number[];
-	startedAt: number;
+	/** how long it has been recording */
+	elapsedMs: () => number;
 	/** stops and gives the recording (null when it is too short to be a message) */
 	stop: () => Promise<Recorded | null>;
 	/** stops and drops it */
@@ -54,6 +55,31 @@ export function toWaveform(levels: number[], bars = WAVEFORM_BARS): number[] {
 	return out.map((v) => Math.round(Math.min(1, v / max) * 255)).slice(0, WAVEFORM_MAX_BARS);
 }
 
+/** How loud a stream is, 0–1, one value per ~60 ms, until stopped. */
+export function sampleLoudness(stream: MediaStream): { levels: number[]; stop: () => void } {
+	const levels: number[] = [];
+	const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+	if (!AudioCtx) return { levels, stop: () => undefined };
+	const audio = new AudioCtx();
+	const analyser = audio.createAnalyser();
+	analyser.fftSize = 512;
+	audio.createMediaStreamSource(stream).connect(analyser);
+	const buf = new Uint8Array(analyser.fftSize);
+	const sampler = window.setInterval(() => {
+		analyser.getByteTimeDomainData(buf);
+		let sum = 0;
+		for (const v of buf) sum += ((v - 128) / 128) ** 2;
+		levels.push(Math.min(1, Math.sqrt(sum / buf.length) * 3));
+	}, 60);
+	return {
+		levels,
+		stop: () => {
+			window.clearInterval(sampler);
+			void audio.close().catch(() => undefined);
+		},
+	};
+}
+
 /**
  * Starts recording (asks for the microphone the first time). `onLimit` is
  * called when the longest voice message is reached: the caller stops it.
@@ -76,23 +102,7 @@ export async function startRecording(onLimit: () => void): Promise<Recording> {
 		if (e.data.size > 0) chunks.push(e.data);
 	};
 
-	// loudness, sampled while it records
-	const levels: number[] = [];
-	const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-	const audio = AudioCtx ? new AudioCtx() : null;
-	let sampler: number | null = null;
-	if (audio) {
-		const analyser = audio.createAnalyser();
-		analyser.fftSize = 512;
-		audio.createMediaStreamSource(stream).connect(analyser);
-		const buf = new Uint8Array(analyser.fftSize);
-		sampler = window.setInterval(() => {
-			analyser.getByteTimeDomainData(buf);
-			let sum = 0;
-			for (const v of buf) sum += ((v - 128) / 128) ** 2;
-			levels.push(Math.min(1, Math.sqrt(sum / buf.length) * 3));
-		}, 60);
-	}
+	const loudness = sampleLoudness(stream);
 
 	const startedAt = Date.now();
 	const limit = window.setTimeout(onLimit, VOICE_MAX_MS);
@@ -100,14 +110,13 @@ export async function startRecording(onLimit: () => void): Promise<Recording> {
 
 	const release = () => {
 		window.clearTimeout(limit);
-		if (sampler !== null) window.clearInterval(sampler);
+		loudness.stop();
 		for (const t of stream.getTracks()) t.stop();
-		void audio?.close().catch(() => undefined);
 	};
 
 	return {
-		levels: () => levels,
-		startedAt,
+		levels: () => loudness.levels,
+		elapsedMs: () => Date.now() - startedAt,
 		stop: () =>
 			new Promise((resolve) => {
 				const durationMs = Math.min(VOICE_MAX_MS, Date.now() - startedAt);
@@ -117,7 +126,7 @@ export async function startRecording(onLimit: () => void): Promise<Recording> {
 					const blob = new Blob(chunks, { type });
 					// a tap, not a message
 					if (durationMs < 700 || blob.size === 0) return resolve(null);
-					resolve({ blob, mime: type, durationMs, waveform: toWaveform(levels) });
+					resolve({ blob, mime: type, durationMs, waveform: toWaveform(loudness.levels) });
 				};
 				if (recorder.state === "inactive") recorder.onstop(new Event("stop"));
 				else recorder.stop();

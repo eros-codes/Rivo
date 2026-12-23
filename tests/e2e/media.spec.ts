@@ -1,11 +1,14 @@
 // Pictures and files in the app: picking them, the caption, the upload, the
 // other side seeing and opening them, a one-time picture, and nothing of a
 // picture's metadata leaving the device.
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { connect, open, openChat, people, test } from "./support/app.ts";
 import { live } from "../support/client.ts";
+
+const SHOTS = process.env.SHOTS_DIR;
+const PRETEND_IS_CHROMIUM_ONLY = "the pretend microphone and camera are Chromium's (and only it takes their permissions)";
 
 /** A JPEG with a location in it, as a phone's camera writes one. */
 async function cameraPhoto(): Promise<Buffer> {
@@ -95,7 +98,90 @@ test("a one-time photo: its cover until it is tapped; opened once, then gone whe
 	await expect(A.page.locator(".onetime-cover")).toHaveCount(0, { timeout: 15_000 });
 });
 
-test("a voice message: recorded, sent with its waveform, played on the other side, and its sender sees it was listened to", async ({ browser }) => {
+/** Holds the record button until it records. */
+async function holdRecord(page: Page) {
+	const at = (await page.locator("button.mic-btn").boundingBox())!;
+	const x = at.x + at.width / 2;
+	const y = at.y + at.height / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.locator(".voice-recording").waitFor();
+	return {
+		slide: (dx: number, dy: number) => page.mouse.move(x + dx, y + dy, { steps: 6 }),
+		release: () => page.mouse.up(),
+	};
+}
+
+test("a video message: a tap turns the button to the camera, holding records; it plays silent by itself, a tap with sound; its sender sees it was played", async ({ browser, browserName }) => {
+	test.skip(browserName !== "chromium", PRETEND_IS_CHROMIUM_ONLY);
+	const [ann, ben] = await people("Ann", "Ben");
+	const ab = await connect(ann!, ben!);
+	const A = await open(browser, ann!, { permissions: ["microphone", "camera"] });
+	const B = await open(browser, ben!);
+	await openChat(A.page, "Ben");
+	await openChat(B.page, "Ann");
+
+	const button = A.page.locator("button.mic-btn");
+	await expect(button).toHaveAttribute("data-kind", "voice");
+	await button.click();
+	await expect(button).toHaveAttribute("data-kind", "note");
+	await expect(A.page.locator(".record-hint")).toContainText("Hold to record a video message");
+	await expect(A.page.locator(".voice-recording"), "a tap records nothing").toHaveCount(0);
+
+	// slid away: nothing is sent, the camera is let go of
+	const hold = await holdRecord(A.page);
+	await expect(A.page.locator(".note-camera video")).toBeVisible();
+	await hold.slide(-120, 0);
+	await expect(A.page.locator(".note-stage")).toHaveCount(0);
+	await hold.release();
+	await expect(A.page.locator(".chat-message")).toHaveCount(0);
+
+	// let go of with a slide up, then sent from the bar
+	const lock = await holdRecord(A.page);
+	await expect.poll(() => A.page.locator(".note-camera video").evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/note-held.png` });
+	await lock.slide(0, -100);
+	await lock.release();
+	await expect(A.page.locator(".voice-rec-time")).toHaveText("0:02", { timeout: 6000 });
+	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/note-locked.png` });
+	await A.page.locator("button.voice-send[aria-label='Send video message']").click();
+	await expect(A.page.locator(".note-stage")).toHaveCount(0);
+
+	const note = B.page.locator(".chat-message.bare .note-player");
+	await expect(note.locator(".note-info")).toHaveText(/^0:0[23]$/);
+	const row = (await ann!.db<{ id: number; kind: string; thumbKey: string | null }[]>("attachment", "findMany", { where: { conversationId: ab } }))[0]!;
+	expect([row.kind, row.thumbKey !== null]).toEqual(["note", true]);
+	await expect(B.page.getByText("📹 Video message").first()).toBeVisible();
+
+	// by itself, silent
+	const film = note.locator("video");
+	const playing = () => film.evaluate((v: HTMLVideoElement) => ({ on: !v.paused && v.currentTime > 0, muted: v.muted, square: v.videoWidth === v.videoHeight }));
+	await expect.poll(playing).toEqual({ on: true, muted: true, square: true });
+	await expect(note.locator(".note-unheard")).toHaveCount(1);
+	await expect(A.page.locator(".note-player .note-unheard"), "not played yet").toHaveCount(1);
+	const small = (await note.locator(".note-shape").boundingBox())!.width;
+	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/note-chat.png` });
+
+	// a tap: from its start, with sound, bigger, the line around it; the sender's dot goes
+	await note.locator("button.note-shape").click();
+	await expect.poll(async () => (await playing()).muted).toBe(false);
+	await expect(note.locator(".note-ring")).toBeVisible();
+	await expect.poll(async () => (await note.locator(".note-shape").boundingBox())!.width).toBeGreaterThan(small + 30);
+	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/note-aloud.png` });
+	await expect(A.page.locator(".note-player .note-unheard"), "played").toHaveCount(0);
+	// at its end: small and silent again
+	await expect(note.locator(".note-ring")).toHaveCount(0, { timeout: 8000 });
+	await expect.poll(playing).toEqual({ on: true, muted: true, square: true });
+
+	// the button stays as it was left
+	await A.page.reload();
+	await openChat(A.page, "Ben");
+	await expect(button).toHaveAttribute("data-kind", "note");
+	expect([...A.errors, ...B.errors]).toEqual([]);
+});
+
+test("a voice message: recorded, sent with its waveform, played on the other side, and its sender sees it was listened to", async ({ browser, browserName }) => {
+	test.skip(browserName !== "chromium", PRETEND_IS_CHROMIUM_ONLY);
 	const [ann, ben] = await people("Ann", "Ben");
 	const ab = await connect(ann!, ben!);
 	const A = await open(browser, ann!, { permissions: ["microphone"] });
@@ -103,16 +189,24 @@ test("a voice message: recorded, sent with its waveform, played on the other sid
 	await openChat(A.page, "Ben");
 	await openChat(B.page, "Ann");
 
-	// cancelled: nothing is sent
-	await A.page.click("button.mic-btn");
-	await A.page.locator(".voice-recording").waitFor();
+	// held and slid to the left: nothing is sent
+	const hold = await holdRecord(A.page);
+	await hold.slide(-120, 0);
+	await expect(A.page.locator(".voice-recording")).toHaveCount(0);
+	await hold.release();
+	// slid up: let go of without ending it; cancelled from the bar
+	const lock = await holdRecord(A.page);
+	await lock.slide(0, -100);
+	await lock.release();
 	await A.page.click("button.voice-cancel");
 	await expect(A.page.locator(".voice-recording")).toHaveCount(0);
 
-	await A.page.click("button.mic-btn");
+	// held, and let go of: sent
+	const last = await holdRecord(A.page);
 	await expect(A.page.locator(".voice-rec-time")).toHaveText("0:01", { timeout: 5000 });
 	await A.page.waitForTimeout(600);
-	await A.page.click("button.voice-send");
+	await last.release();
+	await expect(A.page.locator(".voice-recording")).toHaveCount(0);
 
 	const voice = B.page.locator(".chat-message .voice-player");
 	await expect(voice).toBeVisible();

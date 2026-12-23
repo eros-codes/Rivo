@@ -310,8 +310,8 @@ router.put("/:id/poster", requireAuth, posterBody, async (req, res) => {
 	try {
 		const row = await ownUpload(req, res);
 		if (!row) return;
-		// (a video's frame, a song's cover)
-		if (row.kind !== "video" && row.kind !== "audio") return void res.status(400).json({ error: "Only a video or a song has a poster" });
+		// (a video's frame, a video message's, a song's cover)
+		if (row.kind !== "video" && row.kind !== "note" && row.kind !== "audio") return void res.status(400).json({ error: "Only a video or a song has a poster" });
 		if (busyAttachments.has(row.id)) return void res.status(409).json({ error: "Another piece is being written" });
 		if (!spendBudget(req.userId, 2)) return void res.status(429).json(RATE_LIMITED);
 		busyAttachments.add(row.id);

@@ -15,7 +15,7 @@ import { Icons } from "../../../shared/ui/icons";
 import { editMessage } from "../../services/actions";
 import { forwardTo, MAX_LENGTH, sendFiles, sendText } from "../../services/outbox";
 import { formatSize, prepareFile, prepareSong, type LocalFile } from "../../services/media";
-import { canRecord, MicrophoneError, startRecording, type Recording } from "../../services/recorder";
+import { canRecord } from "../../services/recorder";
 import { clockDuration } from "./VoicePlayer";
 import { showToast } from "../../services/feedback";
 import { stopTyping, userTyped } from "../../services/typing";
@@ -27,6 +27,7 @@ import { CapsulePicker } from "./CapsulePicker";
 import { Avatar } from "../../../shared/ui/Avatar";
 import { groups, nameIn } from "../../state/groupModel";
 import { plainLength, plainText, spliceFormatted, stripMarks, type FormatStyle } from "../../../../shared/format.ts";
+import { RecordButton } from "./RecordButton";
 import { RichInput, type RichInputHandle } from "./RichInput";
 import type { GroupMember } from "../../../shared/api/types";
 import { EmojiPicker } from "./EmojiPicker";
@@ -97,11 +98,8 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const songInput = useRef<HTMLInputElement>(null);
 	const attachArea = useRef<HTMLDivElement>(null);
 	const attachMenu = useRef<HTMLDivElement>(null);
-	const [recording, setRecording] = useState<Recording | null>(null);
-	const recordingRef = useRef<Recording | null>(null);
-	recordingRef.current = recording;
-	const [, setTick] = useState(0);
-	const [starting, setStarting] = useState(false);
+	/** a voice or video message is being recorded */
+	const [recording, setRecording] = useState(false);
 	/** A press on Send is over: its timer stops and nothing of it is kept. */
 	const endPress = () => {
 		if (pressTimer.current !== null) window.clearTimeout(pressTimer.current);
@@ -161,55 +159,14 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 		[],
 	);
 
-	// while recording: the timer and the bars move
-	useEffect(() => {
-		if (!recording) return undefined;
-		const t = window.setInterval(() => setTick((n) => n + 1), 120);
-		return () => window.clearInterval(t);
-	}, [recording]);
-	// the chat closes (or the page goes): a recording in progress is dropped
-	useEffect(() => () => recordingRef.current?.cancel(), []);
-
-	const startVoice = async () => {
-		if (starting || recordingRef.current) return;
-		setStarting(true);
-		setEmojiOpen(false);
-		setAttachOpen(false);
-		try {
-			const rec = await startRecording(() => void finishVoice(true));
-			setRecording(rec);
-		} catch (e) {
-			showToast(e instanceof MicrophoneError ? e.message : "Could not start recording.", { icon: "error" });
-		} finally {
-			setStarting(false);
-		}
-	};
-
-	const cancelVoice = () => {
-		recordingRef.current?.cancel();
-		setRecording(null);
-	};
-
-	/** Stops and sends (`limit`: the longest a voice message may be was reached). */
-	const finishVoice = async (limit = false) => {
-		const rec = recordingRef.current;
-		if (!rec) return;
-		setRecording(null);
-		const done = await rec.stop();
-		if (!done) return;
-		if (limit) showToast("Voice messages can be at most 10 minutes: sent.", { icon: "check" });
-		const ext = done.mime.includes("mp4") ? "m4a" : done.mime.includes("ogg") ? "ogg" : "webm";
+	/** A voice or video message just recorded goes, as the box says (a reply, one-time, a capsule). */
+	const sendRecorded = (file: LocalFile) => {
 		const c = getComposer(convId);
-		const ok = sendFiles(
-			convId,
-			[{ kind: "voice", blob: done.blob, name: `voice.${ext}`, mime: done.mime, url: URL.createObjectURL(done.blob), meta: { durationMs: done.durationMs, waveform: done.waveform } }],
-			"",
-			{
-				replyTo: c.action?.kind === "reply" ? c.action.message : null,
-				isOneTime: c.mode === "one-time",
-				scheduledFor: c.mode === "time-capsule" ? c.scheduledFor : null,
-			},
-		);
+		const ok = sendFiles(convId, [file], "", {
+			replyTo: c.action?.kind === "reply" ? c.action.message : null,
+			isOneTime: c.mode === "one-time",
+			scheduledFor: c.mode === "time-capsule" ? c.scheduledFor : null,
+		});
 		// (a reply is used by it; a special way of sending once)
 		if (ok) patchComposer(convId, { action: null, mode: "normal", scheduledFor: null });
 	};
@@ -457,7 +414,7 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const dropTarget = dropping ? document.querySelector(".chat-section") : null;
 
 	return (
-		<div ref={refCallback} className="chat-send-message" style={popup ? { zIndex: "var(--z-over-dimming)" } : undefined}>
+		<div ref={refCallback} className="chat-send-message" style={popup || recording ? { zIndex: "var(--z-over-dimming)" } : undefined}>
 			{popup && <div className="send-mode-overlay" onClick={() => setPopup(false)} />}
 			{dropTarget &&
 				createPortal(
@@ -662,42 +619,22 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 					if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && enterSends()) {
 						e.preventDefault();
 						send();
-					} else if (e.key === "Escape" && recordingRef.current) {
-						e.preventDefault();
-						cancelVoice();
 					} else if (e.key === "Escape" && action) {
 						e.preventDefault();
 						cancelAction();
 					}
 				}}
 			/>
-			{micShown && !recording && (
-				<button type="button" className="mic-btn" aria-label="Record a voice message" disabled={starting} onClick={() => void startVoice()}>
-					<Icons.Mic />
-				</button>
-			)}
-			{recording && (
-				<div className="voice-recording" role="group" aria-label="Recording a voice message">
-					<button type="button" className="voice-cancel" aria-label="Cancel recording" onClick={cancelVoice}>
-						<Icons.Delete />
-					</button>
-					<span className="voice-rec-dot" aria-hidden="true" />
-					<span className="voice-rec-time" aria-live="off">
-						{clockDuration(Date.now() - recording.startedAt)}
-					</span>
-					<span className="voice-rec-bars" aria-hidden="true">
-						{recording
-							.levels()
-							.slice(-36)
-							.map((v, i) => (
-								<span key={i} style={{ height: `${Math.max(12, Math.round(v * 100))}%` }} />
-							))}
-					</span>
-					<button type="button" className="voice-send" aria-label="Send voice message" onClick={() => void finishVoice()}>
-						<Icons.Send />
-					</button>
-				</div>
-			)}
+			<RecordButton
+				shown={micShown}
+				onActive={(on) => {
+					setRecording(on);
+					if (!on) return;
+					setEmojiOpen(false);
+					setAttachOpen(false);
+				}}
+				onSend={sendRecorded}
+			/>
 			{!showSend && canAttach && (
 				<div ref={attachArea} className={`attach-area${micShown ? " beside-mic" : ""}`}>
 					<button type="button" className="attach-btn" aria-label="Attach" aria-expanded={attachOpen} onClick={() => setAttachOpen((v) => !v)}>

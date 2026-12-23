@@ -450,6 +450,7 @@ The limits are in `shared/media.ts`, so the app stops a person before the server
 | kind | at most | types |
 |---|---|---|
 | `voice` | 15 MB, 10 minutes (`meta.durationMs` is required) | webm, ogg, mp4/m4a, aac, mp3 |
+| `note` (a video message) | 25 MB, a minute (`meta.durationMs` is required) | mp4, webm |
 | `image` | 10 MB (the app scales it to 2560 px first) | JPEG, PNG, WebP |
 | `file` | 50 MB | anything: it is only ever downloaded |
 | `video` | 100 MB | mp4, webm, mov |
@@ -695,9 +696,21 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
     however many pictures come after it, the bar and the lock screen never show a dropped one.
 - **One sound at a time** (`services/sound.ts`): a song, a voice message or a video, whichever
   starts playing pauses whichever had the speaker.
-- **Voice messages**: the microphone button (beside the paperclip when the box is empty) records
-  at once; a bar over the box shows the time and the sound's loudness, with Cancel and Send. At 10
-  minutes it stops and sends by itself; a tap shorter than a moment sends nothing. It is recorded as
+- **The record button** (`RecordButton.tsx`, beside the paperclip when the box is empty) is one for
+  voice and video messages: a tap turns it from the microphone into the camera and back (kept on this
+  device); holding it records, letting go sends. While held, a slide to the left drops the recording, a
+  slide up lets go of it without ending it: the bar over the box then has Cancel and Send. If the phone
+  takes the touch away, the recording stays, hands-free. From the keyboard: Enter records hands-free,
+  ↑ / ↓ turn it, Escape cancels. Recording pauses whatever was playing.
+- **Video messages** (kind `note`; `noteRecorder.ts`, `NotePlayer.tsx`): the camera is drawn on a
+  480 × 480 canvas and that is what is recorded, so every phone sends the same shape and the camera can
+  be switched in the middle; H.264 and AAC in MP4 where the browser can, otherwise WebM; at a minute it
+  stops and sends. Behind another app it pauses. The frame it ended on goes as its poster. In the chat it
+  is its own soft shape (`noteShape.ts`: worked out once, a CSS `clip-path` and the ring's path), with no
+  bubble; it plays silent by itself while on screen (not with "reduce motion" or data saver, nor from a
+  time capsule), and with its sound from the start on a tap, which is what marks it played.
+- **Voice messages**: a bar over the box shows the time and the sound's loudness. At 10
+  minutes it stops and sends by itself; a hold shorter than a moment sends nothing. It is recorded as
   AAC in MP4 where the browser can (it plays on every phone, iPhones included), otherwise Opus in
   WebM; the server keeps it as it came. Its length and a 48-bar waveform go with it. Played: one at a
   time, the waveform fills, a tap on it seeks, 1× / 1.5× / 2×. Its recipient playing it is "listened"

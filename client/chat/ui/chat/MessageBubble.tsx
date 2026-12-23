@@ -373,6 +373,8 @@ export const MessageBubble = memo(function MessageBubble({
 		selected && "selected",
 		data.reactions.length > 0 && "has-reaction",
 		hasMedia && "has-media",
+		// (a video message is its own shape: no bubble around it)
+		hasMedia && data.kind === "note" && !data.isOneTime && "bare",
 		highlighted && (data.mine ? "highlight-outgoing-reply" : "highlight-incoming-reply"),
 		fading && "fading-slow",
 		vanishing && "vanishing",

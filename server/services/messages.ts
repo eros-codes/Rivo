@@ -97,6 +97,7 @@ async function dropQuotesOf(convId: number, replyToId: Prisma.IntNullableFilter,
 /** What a file is called where its caption would go (a quote, a notification) when it has none. */
 const KIND_LABEL: Record<Exclude<MessageKind, "text">, string> = {
 	voice: "🎤 Voice message",
+	note: "📹 Video message",
 	image: "📷 Photo",
 	video: "🎬 Video",
 	file: "📎 File",

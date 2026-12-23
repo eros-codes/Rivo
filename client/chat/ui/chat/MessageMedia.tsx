@@ -13,6 +13,7 @@ import { openGallery, openViewer } from "./MediaViewer";
 import type { BubbleData } from "./bubbleData";
 import { clockDuration, VoicePlayer } from "./VoicePlayer";
 import { ClipCard } from "./ClipCard";
+import { NotePlayer } from "./NotePlayer";
 import { prefersReducedMotion } from "../../../shared/lib/hooks";
 import { useStore } from "../../../shared/lib/store";
 import { music, playSong, seek, songNames } from "../../services/music";
@@ -116,6 +117,13 @@ function Uploading({ data, index = 0 }: { data: BubbleData; index?: number }) {
 			/>
 		);
 	}
+	if (f.kind === "note") {
+		return (
+			<NotePlayer attachment={null} localPoster={local} durationMs={f.durationMs ?? 0} messageId={null} mine playedAt={null}>
+				{busy ? <Progress fraction={f.progress} /> : <></>}
+			</NotePlayer>
+		);
+	}
 	if (f.kind === "audio") return <Song a={null} data={data} passive uploading={busy ? f.progress : null} localCover={local} />;
 	if (f.kind === "video") {
 		return (
@@ -145,25 +153,27 @@ function Uploading({ data, index = 0 }: { data: BubbleData; index?: number }) {
 function OneTimeCover({ a, data, onOpen }: { a: WireAttachment; data: BubbleData; onOpen: (() => void) | null }) {
 	const preview = safePreview(a.preview);
 	const opened = !!data.playedAt;
-	const what = a.kind === "video" ? "Video" : "Photo";
-	const caption = data.mine ? (opened ? "Opened" : `${what} · not opened yet`) : opened ? "Opened" : `${what} · tap to ${a.kind === "video" ? "play" : "view"}`;
+	const what = a.kind === "note" ? "Video message" : a.kind === "video" ? "Video" : "Photo";
+	const film = a.kind !== "image";
+	const frame = a.kind === "note" ? frameStyle(1, 1) : frameStyle(a.meta.width, a.meta.height);
+	const caption = data.mine ? (opened ? "Opened" : `${what} · not opened yet`) : opened ? "Opened" : `${what} · tap to ${film ? "play" : "view"}`;
 	const inner = (
 		<>
 			{preview && <span className="onetime-cover-blur" style={{ backgroundImage: `url("${preview}")` }} />}
 			<span className="onetime-tag">
 				<Icons.OneTime size={12} /> once
 			</span>
-			<span className="onetime-eye">{opened && !data.mine ? <Icons.EyeClosed /> : a.kind === "video" ? <Icons.Play /> : <Icons.EyeOpen />}</span>
+			<span className="onetime-eye">{opened && !data.mine ? <Icons.EyeClosed /> : film ? <Icons.Play /> : <Icons.EyeOpen />}</span>
 			<span className="onetime-caption">{caption}</span>
 		</>
 	);
-	if (!onOpen) return <div className={`onetime-cover${opened ? " opened" : ""}`} style={frameStyle(a.meta.width, a.meta.height)}>{inner}</div>;
+	if (!onOpen) return <div className={`onetime-cover${opened ? " opened" : ""}`} style={frame}>{inner}</div>;
 	return (
 		<button
 			type="button"
 			className="onetime-cover"
-			style={frameStyle(a.meta.width, a.meta.height)}
-			aria-label={`One-time ${what.toLowerCase()}: tap to ${a.kind === "video" ? "play" : "view"}`}
+			style={frame}
+			aria-label={`One-time ${what.toLowerCase()}: tap to ${film ? "play" : "view"}`}
 			onClick={(e) => {
 				e.stopPropagation();
 				onOpen();
@@ -470,12 +480,12 @@ export function MessageMedia({ data, passive }: { data: BubbleData; passive: boo
 	const a = data.attachment;
 	if (!a) return null;
 
-	if ((a.kind === "image" || a.kind === "video") && data.isOneTime) {
+	if ((a.kind === "image" || a.kind === "video" || a.kind === "note") && data.isOneTime) {
 		// its recipient opens it once; its sender may look at it
 		const canOpen = !passive && !opening && (data.mine || !data.playedAt);
 		const open = async () => {
 			// a video streams: playing it is what fetches it (and uses it up)
-			if (a.kind === "video") {
+			if (a.kind !== "image") {
 				openViewer({ url: videoAddress(a), video: true, attachment: a, oneTime: !data.mine });
 				return;
 			}
@@ -493,6 +503,20 @@ export function MessageMedia({ data, passive }: { data: BubbleData; passive: boo
 	}
 	if (a.kind === "image") return <Picture a={a} data={data} passive={passive} />;
 	if (a.kind === "video") return <Video a={a} data={data} passive={passive} />;
+	if (a.kind === "note") {
+		return (
+			<NotePlayer
+				key={a.id}
+				attachment={a}
+				durationMs={a.meta.durationMs ?? 0}
+				messageId={data.id}
+				mine={data.mine}
+				playedAt={data.playedAt}
+				waits={data.isTimeCapsule}
+				passive={passive}
+			/>
+		);
+	}
 	if (a.kind === "audio") return data.clip ? <ClipCard a={a} data={data} clip={data.clip} passive={passive} /> : <Song a={a} data={data} passive={passive} />;
 	if (a.kind === "voice") {
 		return (

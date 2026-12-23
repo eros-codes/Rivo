@@ -745,6 +745,340 @@ button.onetime-cover:active .onetime-eye {
 	}
 }
 
+/* ── The record button (microphone / camera) ─────────────────────────── */
+.mic-btn {
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+.mic-btn svg {
+	pointer-events: none;
+	animation: recordTurn 0.28s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+/* (wider to the finger than it looks) */
+.mic-btn::after {
+	content: "";
+	position: absolute;
+	inset: -0.6rem -0.5rem;
+}
+@keyframes recordTurn {
+	from {
+		scale: 0.5;
+		opacity: 0;
+	}
+}
+.mic-btn.held {
+	z-index: 4;
+	opacity: 1;
+	color: #fff;
+}
+.mic-btn.held svg {
+	position: relative;
+}
+.mic-btn.held::before {
+	content: "";
+	position: absolute;
+	inset: -1.2rem;
+	border-radius: 50%;
+	background: var(--accent);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.35),
+		0 8px 24px rgba(0, 0, 0, 0.3);
+	animation: recordHeld 0.3s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+@keyframes recordHeld {
+	from {
+		scale: 0.3;
+	}
+}
+.voice-rec-slide {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.2rem;
+	padding-right: 3.5rem;
+	font-size: 0.9rem;
+	white-space: nowrap;
+}
+.voice-rec-slide svg {
+	width: 1.1rem;
+	height: 1.1rem;
+	opacity: 0.7;
+}
+.voice-recording:has(.voice-rec-slide) {
+	padding-left: 1.1rem;
+}
+/* above the held button: slide up to let go of it */
+.record-lock {
+	position: absolute;
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px) + 0.4rem);
+	bottom: 5.6rem;
+	z-index: 3;
+	display: grid;
+	justify-items: center;
+	gap: 0.1rem;
+	padding: 0.6rem 0.5rem 0.3rem;
+	border-radius: 2rem;
+	color: #fff;
+	background: rgba(37, 37, 37, 0.85);
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+	pointer-events: none;
+	animation: onetimeFadeIn 0.2s ease;
+}
+.record-lock svg {
+	width: 1.2rem;
+	height: 1.2rem;
+}
+.record-lock svg:last-child {
+	opacity: 0.6;
+}
+.record-hint {
+	position: absolute;
+	right: calc(var(--edge) + env(safe-area-inset-right, 0px));
+	bottom: 3.6rem;
+	z-index: 3;
+	padding: 0.4rem 0.85rem;
+	border-radius: 1.2rem 1.2rem 0.4rem 1.2rem;
+	font-size: 0.85rem;
+	color: #fff;
+	background: rgba(37, 37, 37, 0.92);
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+	pointer-events: none;
+	animation: onetimeFadeIn 0.15s ease;
+}
+
+/* ── Video messages ──────────────────────────────────────────────────── */
+.note-film {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	background: #222;
+}
+.note-film img,
+.note-film video {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+}
+.note-ring {
+	position: absolute;
+	inset: -3.2%;
+	width: 106.4%;
+	height: 106.4%;
+	overflow: visible;
+	fill: none;
+	stroke-width: 1.6;
+	stroke-linecap: round;
+	pointer-events: none;
+}
+.note-ring-track {
+	stroke: rgba(127, 127, 127, 0.35);
+}
+.note-ring-done {
+	stroke: var(--accent);
+}
+
+/* recording it: the camera over the blurred chat */
+.note-stage {
+	position: absolute;
+	inset: 0;
+	z-index: var(--z-dimming);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 1.4rem;
+	padding: 4.5rem 1rem 5rem;
+	background: rgba(20, 20, 20, 0.35);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	animation: onetimeFadeIn 0.2s ease;
+}
+.note-camera {
+	position: relative;
+	width: min(80%, 21rem, 55dvh);
+	aspect-ratio: 1;
+	animation: noteIn 0.5s cubic-bezier(0.25, 1.6, 0.45, 1);
+}
+@keyframes noteIn {
+	from {
+		transform: scale(0.3);
+		opacity: 0;
+	}
+}
+.note-camera .note-film {
+	transition:
+		filter 0.2s ease,
+		scale 0.2s ease;
+}
+.note-camera .note-film.mirror video {
+	transform: scaleX(-1);
+}
+.note-camera .note-film.flipping {
+	filter: blur(8px);
+	scale: 0.94;
+}
+.note-flip {
+	width: 3rem;
+	height: 3rem;
+	padding: 0.75rem;
+	border: none;
+	border-radius: 50%;
+	color: #fff;
+	background: rgba(37, 37, 37, 0.75);
+}
+.note-flip svg {
+	width: 100%;
+	height: 100%;
+}
+
+/* in the chat: its own shape, no bubble around it */
+.chat-message.has-media.bare {
+	width: auto;
+	max-width: 88%;
+	padding: 0;
+	background: none;
+	border: none;
+	box-shadow: none;
+	border-radius: 0;
+	gap: 0.3rem;
+}
+.chat-message.bare::after,
+.chat:not(.selection-mode) .chat-message.bare::before {
+	content: none;
+}
+/* (room for the line around it) */
+.chat-message.incoming.bare {
+	margin-left: 0.9rem;
+}
+.chat-message.outgoing.bare {
+	margin-right: 0.9rem;
+	align-items: flex-end;
+}
+.note-player {
+	position: relative;
+	padding-bottom: 1.75rem;
+}
+.note-shape {
+	position: relative;
+	display: block;
+	width: min(13rem, 62vw);
+	aspect-ratio: 1;
+	padding: 0;
+	border: none;
+	background: none;
+	/* (clear of the header and the message box when it is scrolled to) */
+	scroll-margin: 6rem 0 7rem;
+	transition: width 0.34s cubic-bezier(0.3, 1.35, 0.5, 1);
+	-webkit-touch-callout: none;
+}
+.note-player.aloud .note-shape {
+	width: min(18rem, 76vw);
+}
+.note-shape:focus-visible {
+	outline-offset: 4px;
+	border-radius: 30%;
+}
+/* (the film shows once it moves: the frame before it stays meanwhile) */
+.note-shape video {
+	opacity: 0;
+}
+.note-shape video.moving {
+	opacity: 1;
+}
+.note-badge {
+	position: absolute;
+	left: 50%;
+	bottom: 0.6rem;
+	translate: -50% 0;
+	width: 1.75rem;
+	height: 1.75rem;
+	padding: 0.4rem;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	background: rgba(20, 20, 20, 0.6);
+}
+.chat-message .note-badge svg {
+	width: 100%;
+	height: 100%;
+	color: #fff;
+}
+/* its length, and the time beside it: legible on any wallpaper */
+.note-info,
+.chat-message.bare .chat-message-meta {
+	position: absolute;
+	bottom: 0;
+	height: 1.35rem;
+	padding: 0 0.55rem;
+	border-radius: 1rem;
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	font-size: 0.7rem;
+	line-height: 1;
+	color: #fff;
+	background: rgba(37, 37, 37, 0.62);
+	font-variant-numeric: tabular-nums;
+}
+.outgoing .note-info,
+.chat-message.incoming.bare .chat-message-meta {
+	left: 0.5rem;
+	right: auto;
+}
+.incoming .note-info,
+.chat-message.outgoing.bare .chat-message-meta {
+	right: 0.5rem;
+	left: auto;
+}
+.chat-message.bare .chat-message-meta * {
+	color: #fff;
+}
+.note-unheard {
+	width: 0.4rem;
+	height: 0.4rem;
+	border-radius: 50%;
+	background: var(--accent);
+}
+.chat-message.bare .chat-reply,
+.chat-message.bare .chat-forwarded-label {
+	width: auto;
+	max-width: 13rem;
+	margin: 0;
+	padding: 0.35rem 0.75rem;
+	border-radius: 0.9rem;
+	color: #fff;
+	background: rgba(37, 37, 37, 0.62);
+}
+.chat-message.bare .chat-reply {
+	border-left-color: var(--accent);
+}
+.chat-message.bare .chat-reply *,
+.chat-message.bare .capsule-sender-label * {
+	color: #fff;
+}
+/* jumped to: there is no bubble to light up */
+.chat-message.bare.highlight-incoming-reply .note-film,
+.chat-message.bare.highlight-outgoing-reply .note-film {
+	filter: brightness(1.25);
+}
+@media (prefers-reduced-motion: reduce) {
+	.note-camera,
+	.mic-btn svg,
+	.mic-btn.held::before {
+		animation: none;
+	}
+	.note-shape {
+		transition: none;
+	}
+}
+
 /* ── Videos ──────────────────────────────────────────────────────────── */
 .msg-video {
 	background: #111;

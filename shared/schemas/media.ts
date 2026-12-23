@@ -7,6 +7,7 @@ import {
 	MEDIA_MAX_DURATION_MS,
 	MEDIA_TEXT_MAX,
 	mimeAllowed,
+	NOTE_MAX_MS,
 	VOICE_MAX_MS,
 	WAVEFORM_MAX_BARS,
 } from "../media.ts";
@@ -69,6 +70,10 @@ export const CreateAttachment = z
 			if (meta.durationMs === undefined) return fail("Invalid duration");
 			// (a second more than the limit: the recorder stops a little late)
 			if (meta.durationMs > VOICE_MAX_MS + 1000) return fail("Voice message is too long");
+		}
+		if (v.kind === "note") {
+			if (meta.durationMs === undefined) return fail("Invalid duration");
+			if (meta.durationMs > NOTE_MAX_MS + 1000) return fail("Video message is too long");
 		}
 		// the server measures a picture itself
 		if (v.kind === "image") {

@@ -6,6 +6,8 @@ export const keys = {
 	accent: "rivo-accent",
 	wallpaper: "rivo-wallpaper",
 	revealedCapsules: "rivo.revealedCapsules",
+	/** what the record button records: "voice" or "note" (a video message) */
+	recordMode: "rivo.recordMode",
 	notifyAsked: "rivo.notifyAsked",
 	/** a display copy of the signed-in user, for an instant first paint */
 	user: "user",

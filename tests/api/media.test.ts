@@ -559,3 +559,31 @@ test("HEAD says what a file is and how big without reading it, and does not use 
 	assert.ok((await b.bytes(`/api/attachments/${doc.id}`)).body.equals(data));
 	assert.notEqual(await usedUp(), null, "downloaded: used up");
 });
+
+test("a video message: up to a minute, with its length and a frame of it; said as one in lists and quotes; never in an album; played by its recipient", async () => {
+	const { a, b, convId } = await pair(["Nia", "Oto"]);
+	const start = (meta: object, mime = "video/mp4", size = 10) => a.post("/api/attachments", { conversationId: convId, kind: "note", mime, size, meta });
+	assert.equal((await start({})).data.error, "Invalid duration");
+	assert.equal((await start({ durationMs: 62_000 })).data.error, "Video message is too long");
+	assert.equal((await start({ durationMs: 900 }, "video/quicktime")).data.error, "File type not allowed");
+	assert.equal((await start({ durationMs: 900 }, "video/mp4", 25 * 1024 * KiB + 1)).data.error, "File is too large");
+
+	const frame = await sharp({ create: { width: 480, height: 480, channels: 3, background: "#d06040" } }).jpeg().toBuffer();
+	const note = await upload(a, convId, randomBytes(40 * KiB), { kind: "note", mime: "video/webm", meta: { durationMs: 5200, waveform: [1, 2] } });
+	assert.deepEqual([note.meta.durationMs, note.meta.waveform], [5200, undefined]);
+	assert.equal((await a.put(`/api/attachments/${note.id}/poster`, frame, { "Content-Type": "image/jpeg" })).status, 200);
+	const photo = await upload(a, convId, await sharp({ create: { width: 20, height: 20, channels: 3, background: "#fff" } }).png().toBuffer(), { kind: "image", mime: "image/png" });
+	assert.equal((await send(a, { conversationId: convId, attachmentIds: [note.id, photo.id], text: "" })).data.error, "Only photos and videos go in an album");
+
+	const sent = await send(a, { conversationId: convId, attachmentId: note.id, text: "" });
+	assert.equal(sent.status, 201, JSON.stringify(sent.data));
+	const m = sent.data as LiveMessage;
+	assert.deepEqual([m.kind, m.attachment?.kind, m.attachment?.hasPoster, m.playedAt], ["note", "note", true, null]);
+	assert.equal((await b.bytes(`/api/attachments/${note.id}`, { Range: "bytes=0-99" })).status, 206);
+	const reply = await send(b, { conversationId: convId, text: "ha", replyToId: m.id });
+	assert.equal((reply.data as LiveMessage).replyToText, "📹 Video message");
+	// (fetching it, as playing it silently does, is not playing it)
+	assert.equal((await a.db<{ playedAt: string | null }[]>("messageReceipt", "findMany", { where: { messageId: m.id, playedAt: { not: null } } })).length, 0);
+	assert.equal((await b.post(`/api/messages/${m.id}/played`, {})).status, 200);
+	assert.equal((await a.post(`/api/messages/${m.id}/played`, {})).status, 400, "not by its sender");
+});

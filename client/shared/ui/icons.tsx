@@ -312,6 +312,22 @@ export const Icons = {
 			<path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" />
 		</g>,
 	),
+	/** a video message's camera (and turning it to the other side) */
+	Camera: make(
+		"0 0 24 24",
+		24,
+		<g fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8">
+			<rect x="2.8" y="5.8" width="12.8" height="12.4" rx="4.6" />
+			<path d="m15.6 10.6l4-2.5c.7-.4 1.5 0 1.5.9v6c0 .9-.8 1.3-1.5.9l-4-2.5" />
+		</g>,
+	),
+	FlipCamera: make(
+		"0 0 24 24",
+		24,
+		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" d="M20 11a8 8 0 0 0-14.5-3.700L4 9m0-4.5V9h4.5M4 13a8 8 0 0 0 14.5 3.700L20 15m0 4.5V15h-4.5" />,
+	),
+	ChevronLeft: make("0 0 24 24", 24, <path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="m14 7l-5 5l5 5" />),
+	ChevronUp: make("0 0 24 24", 24, <path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="m7 14l5-5l5 5" />),
 	Play: make("0 0 24 24", 24, <path fill="currentColor" d="M8 5.14v13.72a1 1 0 0 0 1.52.85l10.6-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14" />),
 	Pause: make(
 		"0 0 24 24",

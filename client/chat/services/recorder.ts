@@ -2,6 +2,7 @@
 // format this browser records and (as far as possible) every phone plays,
 // with its loudness sampled as it goes (the waveform the message shows).
 import { VOICE_MAX_MS, WAVEFORM_MAX_BARS } from "../../../shared/media.ts";
+import { openDevices } from "./devices";
 
 /** Preferred first: AAC in MP4 plays everywhere (Safari included); Opus where that is all there is. */
 const FORMATS = ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
@@ -88,11 +89,15 @@ export async function startRecording(onLimit: () => void): Promise<Recording> {
 	if (!canRecord()) throw new MicrophoneError("This browser cannot record sound.");
 	let stream: MediaStream;
 	try {
-		stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+		stream = await openDevices({ audio: { echoCancellation: true, noiseSuppression: true } });
 	} catch (e) {
 		const name = (e as Error)?.name;
 		throw new MicrophoneError(
-			name === "NotAllowedError" || name === "SecurityError" ? "Microphone access is blocked. Allow it in the browser's settings." : "No microphone was found.",
+			name === "NotAllowedError" || name === "SecurityError"
+				? "Microphone access is blocked. Allow it in the browser's settings."
+				: name === "NotReadableError"
+					? "The microphone is busy. Try again in a moment."
+					: "No microphone was found.",
 		);
 	}
 	const format = pickFormat();

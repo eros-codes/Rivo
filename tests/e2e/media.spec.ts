@@ -180,6 +180,61 @@ test("a video message: a tap turns the button to the camera, holding records; it
 	expect([...A.errors, ...B.errors]).toEqual([]);
 });
 
+test("recording again at once: a camera still taken is tried again; one that never answers does not lock the button", async ({ browser, browserName }) => {
+	test.skip(browserName !== "chromium", PRETEND_IS_CHROMIUM_ONLY);
+	const [ann, ben] = await people("Ann", "Ben");
+	await connect(ann!, ben!);
+	const { page, errors } = await open(browser, ann!, { permissions: ["microphone", "camera"] });
+	await openChat(page, "Ben");
+	await page.locator("button.mic-btn").click();
+	/** The next answers of the camera, before it works again. */
+	const next = (answers: ("busy" | "silent")[]) =>
+		page.evaluate((a) => {
+			const w = window as unknown as { answers: string[]; real?: MediaDevices["getUserMedia"] };
+			w.answers = a;
+			w.real ??= navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+			navigator.mediaDevices.getUserMedia = (c) => {
+				const answer = w.answers.shift();
+				if (answer === "busy") return Promise.reject(new DOMException("in use", "NotReadableError"));
+				return answer === "silent" ? new Promise(() => undefined) : w.real!(c);
+			};
+		}, answers);
+	const drop = async (hold: Awaited<ReturnType<typeof holdRecord>>) => {
+		await hold.slide(-120, 0);
+		await hold.release();
+		await expect(page.locator(".voice-recording")).toHaveCount(0);
+	};
+
+	await next(["busy"]);
+	await drop(await holdRecord(page));
+	// it does not answer: the same press gets it on the second try
+	await next(["silent"]);
+	await drop(await holdRecord(page));
+	// nor that: let go of meanwhile, the next press works at once
+	await next(["silent"]);
+	await page.mouse.move(0, 0);
+	const at = (await page.locator("button.mic-btn").boundingBox())!;
+	await page.mouse.move(at.x + 9, at.y + 9);
+	await page.mouse.down();
+	await page.waitForTimeout(600);
+	await page.mouse.up();
+	const began = Date.now();
+	await drop(await holdRecord(page));
+	expect(Date.now() - began, "not held up by the one before").toBeLessThan(4500);
+	// and that one, come late, records nothing
+	await page.waitForTimeout(6000);
+	await expect(page.locator(".voice-recording")).toHaveCount(0);
+	// taken for good: said, and the button is there for another try
+	await next(["busy", "busy"]);
+	const x = at.x + 9;
+	await page.mouse.move(x, at.y + 9);
+	await page.mouse.down();
+	await expect(page.locator(".toast-message", { hasText: "The camera is busy" })).toBeVisible();
+	await page.mouse.up();
+	await drop(await holdRecord(page));
+	expect(errors).toEqual([]);
+});
+
 test("a voice message: recorded, sent with its waveform, played on the other side, and its sender sees it was listened to", async ({ browser, browserName }) => {
 	test.skip(browserName !== "chromium", PRETEND_IS_CHROMIUM_ONLY);
 	const [ann, ben] = await people("Ann", "Ben");

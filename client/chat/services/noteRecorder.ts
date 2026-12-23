@@ -3,6 +3,7 @@
 // it is drawn on: every phone sends the same shape and size, and the camera
 // can be switched in the middle. The camera itself is shown by `view`.
 import { NOTE_MAX_MS } from "../../../shared/media.ts";
+import { openDevices } from "./devices";
 import { canRecord, MicrophoneError, sampleLoudness, type Recording } from "./recorder";
 
 /** The recorded square's side. */
@@ -41,7 +42,7 @@ export function canRecordNote(): boolean {
 function cameraError(e: unknown): MicrophoneError {
 	const name = (e as Error)?.name;
 	if (name === "NotAllowedError" || name === "SecurityError") return new MicrophoneError("Camera access is blocked. Allow it in the browser's settings.");
-	if (name === "NotReadableError") return new MicrophoneError("Another app is using the camera.");
+	if (name === "NotReadableError") return new MicrophoneError("The camera is busy. Close other apps that use it and try again.");
 	return new MicrophoneError("No camera was found.");
 }
 
@@ -53,18 +54,31 @@ const picture = (front: boolean): MediaTrackConstraints => ({ facingMode: front 
  */
 export async function startNote(onLimit: () => void): Promise<NoteRecording> {
 	if (!canRecordNote()) throw new MicrophoneError("This browser cannot record video.");
-	let front = true;
 	let camera: MediaStream;
 	try {
-		camera = await navigator.mediaDevices.getUserMedia({ video: picture(front), audio: { echoCancellation: true, noiseSuppression: true } });
+		camera = await openDevices({ video: picture(true), audio: { echoCancellation: true, noiseSuppression: true } });
 	} catch (e) {
 		throw cameraError(e);
 	}
+	try {
+		return await record(camera, onLimit);
+	} catch (e) {
+		// (it could not record after all: the camera is not left on)
+		for (const t of camera.getTracks()) t.stop();
+		throw e;
+	}
+}
+
+async function record(camera: MediaStream, onLimit: () => void): Promise<NoteRecording> {
+	let front = true;
 	const sound = camera.getAudioTracks();
-	const cameras = await navigator.mediaDevices.enumerateDevices().then(
-		(all) => all.filter((d) => d.kind === "videoinput").length,
-		() => 1,
-	);
+	const cameras = await Promise.race([
+		navigator.mediaDevices.enumerateDevices().then(
+			(all) => all.filter((d) => d.kind === "videoinput").length,
+			() => 1,
+		),
+		new Promise<number>((r) => window.setTimeout(r, 1000, 1)),
+	]);
 
 	const view = document.createElement("video");
 	view.muted = true;
@@ -148,7 +162,7 @@ export async function startNote(onLimit: () => void): Promise<NoteRecording> {
 		flipping = true;
 		// (a phone opens one camera at a time: this one closes first)
 		for (const t of camera.getVideoTracks()) t.stop();
-		const open = (f: boolean) => navigator.mediaDevices.getUserMedia({ video: picture(f) });
+		const open = (f: boolean) => openDevices({ video: picture(f) });
 		try {
 			let next: MediaStream;
 			try {

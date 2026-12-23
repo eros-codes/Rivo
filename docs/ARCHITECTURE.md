@@ -700,7 +700,8 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
   voice and video messages: a tap turns it from the microphone into the camera and back (kept on this
   device); holding it records, letting go sends. While held, a slide to the left drops the recording, a
   slide up lets go of it without ending it: the bar over the box then has Cancel and Send. If the phone
-  takes the touch away, the recording stays, hands-free. From the keyboard: Enter records hands-free,
+  takes the touch away, the recording stays, hands-free. A device that is busy (just closed by the
+  recording before) or does not answer is tried once more (`devices.ts`). From the keyboard: Enter records hands-free,
   ↑ / ↓ turn it, Escape cancels. Recording pauses whatever was playing.
 - **Video messages** (kind `note`; `noteRecorder.ts`, `NotePlayer.tsx`): the camera is drawn on a
   480 × 480 canvas and that is what is recorded, so every phone sends the same shape and the camera can

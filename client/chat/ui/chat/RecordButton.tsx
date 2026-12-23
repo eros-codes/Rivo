@@ -88,7 +88,11 @@ export function RecordButton({ shown, onActive, onSend }: { shown: boolean; onAc
 	const [hint, setHint] = useState<string | null>(null);
 	const [, setTick] = useState(0);
 	const activeRef = useRef<Active | null>(null);
-	const starting = useRef(false);
+	/** which press is opening the microphone or the camera (0: none); a newer one takes its place */
+	const opening = useRef(0);
+	const lastOpening = useRef(0);
+	/** when a pointer last left the button: the click that follows is its own, not the keyboard's */
+	const pointerAt = useRef(0);
 	/** the finger on it: null once it is lifted (or the recording is let go of) */
 	const press = useRef<{ id: number; x: number; y: number; timer: number | null } | null>(null);
 	const hintTimer = useRef(0);
@@ -123,16 +127,20 @@ export function RecordButton({ shown, onActive, onSend }: { shown: boolean; onAc
 
 	/** `free`: nobody holds the button (the keyboard). */
 	const begin = async (free: boolean) => {
-		if (starting.current || activeRef.current) return;
-		starting.current = true;
+		if (activeRef.current) return;
+		// (one still opening, let go of since, does not hold this one up: it is dropped when it comes)
+		const turnOf = ++lastOpening.current;
+		opening.current = turnOf;
 		setHint(null);
 		claimSound(quiet);
 		try {
 			const onLimit = () => void finish(true);
 			const a: Active = kind === "note" ? { kind, rec: await startNote(onLimit) } : { kind, rec: await startRecording(onLimit) };
 			// let go of before it could begin (the browser asked for permission first), or the chat closed
-			if (!alive.current || (!free && !press.current)) {
+			const taken = opening.current !== turnOf;
+			if (!alive.current || taken || (!free && !press.current)) {
 				a.rec.cancel();
+				if (taken) return;
 				releaseSound(quiet);
 				if (alive.current) say(howTo(kind));
 				return;
@@ -141,11 +149,12 @@ export function RecordButton({ shown, onActive, onSend }: { shown: boolean; onAc
 			set(a);
 			navigator.vibrate?.(12);
 		} catch (e) {
+			if (opening.current !== turnOf) return;
 			releaseSound(quiet);
 			press.current = null;
 			showToast(e instanceof MicrophoneError ? e.message : "Could not start recording.", { icon: "error" });
 		} finally {
-			starting.current = false;
+			if (opening.current === turnOf) opening.current = 0;
 		}
 	};
 
@@ -249,6 +258,7 @@ export function RecordButton({ shown, onActive, onSend }: { shown: boolean; onAc
 		setDrag(-x > -y ? { x, y: 0 } : { x: 0, y });
 	};
 	const onPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+		pointerAt.current = Date.now();
 		const p = press.current;
 		if (!p || p.id !== e.pointerId) return;
 		press.current = null;
@@ -334,7 +344,8 @@ export function RecordButton({ shown, onActive, onSend }: { shown: boolean; onAc
 					}}
 					onClick={(e) => {
 						// (from the keyboard: a pointer's own click has done its work already)
-						if (e.detail === 0) void begin(true);
+						// (nor the click after a slide, which some browsers count as none)
+						if (e.detail === 0 && Date.now() - pointerAt.current > 500 && !opening.current) void begin(true);
 					}}
 				>
 					{kind === "note" ? <Icons.Camera key="note" /> : <Icons.Mic key="voice" />}

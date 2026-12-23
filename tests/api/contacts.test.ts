@@ -250,3 +250,48 @@ test("a block stays when the blocked person's chat is cleared out of the list", 
 	assert.equal((await a.del(`/api/users/${b.me.id}/block`)).status, 200);
 	assert.equal((await b.post("/api/messages", { conversationId: conv(row), text: "thanks", clientId: "blockstays02" })).status, 201);
 });
+
+test("the list says when a chat was last read, and when a reaction answered the other's newest message", async () => {
+	const a = await newUser(srv.base, "Fay");
+	const b = await newUser(srv.base, "Gus");
+	const row = await befriend(a, b);
+	const convId = row.conversationId;
+	const [sa, sb] = [await a.socket().ready, await b.socket().ready];
+	const write = async (s: typeof sa, text: string) => {
+		const r = ok(await s.request("message:send", { conversationId: convId, text, clientId: `ra${Math.random().toString(36).slice(2, 12)}` }));
+		return r.message.id;
+	};
+	const mine = async () => (await contacts(a)).find((c) => c.conversationId === convId)!;
+	const react = async (messageId: number) => ok(await sa.request("reaction:add", { messageId, emoji: "❤️" }));
+
+	const older = await write(sb, "are you there?");
+	assert.equal((await mine()).lastReadAt, null);
+	sa.emit("conversation:join", { conversationId: convId });
+	ok(await sa.request("message:seen", { conversationId: convId, upToId: older }));
+	const near = (iso: string | null) => assert.ok(iso && Math.abs(Date.parse(iso) - Date.now()) < 60_000, `${iso} is about now`);
+	near((await mine()).lastReadAt);
+	await write(sa, "yes");
+	assert.equal((await mine()).reactedAt, null, "answered by a message");
+
+	const first = await write(sb, "one");
+	await react(first);
+	near((await mine()).reactedAt);
+	// they wrote again: the reaction answered the message before
+	const second = await write(sb, "two");
+	assert.equal((await mine()).reactedAt, null);
+	// a reaction to an old message, answered long ago, answers nothing
+	await react(older);
+	assert.equal((await mine()).reactedAt, null);
+	// (not only the newest of theirs counts)
+	const third = await write(sb, "three");
+	await react(second);
+	near((await mine()).reactedAt);
+	// taken back
+	await react(second);
+	assert.equal((await mine()).reactedAt, null);
+	// the other's reaction is not this user's
+	ok(await sb.request("reaction:add", { messageId: third, emoji: "👍" }));
+	assert.equal((await mine()).reactedAt, null);
+	sa.close();
+	sb.close();
+});

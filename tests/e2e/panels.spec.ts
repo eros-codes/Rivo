@@ -100,8 +100,8 @@ test("a contact's profile: rename, archive (it leaves the lists), unarchive from
 	await say(cy!, ac, "hello from Cyrus");
 	const { page } = await open(browser, ann!);
 	await openChat(page, "Cyrus");
-	// read first: an unread chat stays in Active Chats, and the end of this test
-	// needs Cyrus among the contact cards (the chat's messages can take a moment
+	// read first: an unread chat stays in Active Chats for good, and the end of this
+	// test needs Cyrus among the contact cards (the chat's messages can take a moment
 	// to arrive, and only what was on screen counts as read)
 	await expect(bubble(page, "hello from Cyrus")).toBeVisible();
 	await expect.poll(async () => (await ann!.get<"GET /api/contacts">("/api/contacts")).data.find((c) => c.conversationId === ac)?.unreadCount).toBe(0);
@@ -127,6 +127,9 @@ test("a contact's profile: rename, archive (it leaves the lists), unarchive from
 	await page.keyboard.press("Escape");
 	await expect(listed.first()).toBeVisible();
 
+	// opened again three days later: read and never answered, he is back among the contact cards
+	await page.clock.install({ time: Date.now() + 72 * 60 * 60 * 1000 });
+	await page.goto("/chat/");
 	const card = page.locator("#main-content .contacts-card", { hasText: "Cyrus the Great" }).first();
 	await card.hover();
 	await card.locator(".contact-menu-btn").click();

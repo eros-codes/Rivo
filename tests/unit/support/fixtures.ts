@@ -98,6 +98,8 @@ export function row(conversationId: number, over: Partial<ContactRow> = {}): Con
 		isContact: true,
 		unreadCount: 0,
 		lastReadId: 0,
+		lastReadAt: null,
+		reactedAt: null,
 		contact: {
 			id: conversationId + 100,
 			name: `Person ${conversationId}`,

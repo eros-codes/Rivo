@@ -182,19 +182,49 @@ export function lastTime(row: ContactRow, pending?: Pending): number {
 	return Number.isFinite(t) ? t : 0;
 }
 
+const HOUR = 60 * 60 * 1000;
+/** Read and not answered: the chat stays in Active Chats this long (nothing else would bring it back). */
+export const UNANSWERED_MS = 48 * HOUR;
+/** Answered, by a message or a reaction: this long (their next message brings it back). */
+export const ANSWERED_MS = HOUR;
+
+const ms = (iso: string | null | undefined): number => {
+	const t = iso ? Date.parse(iso) : NaN;
+	return Number.isFinite(t) ? t : 0;
+};
+
+/**
+ * Whether a chat's conversation is still going, as of `now`: something is
+ * unread or being sent; or the last move in it is recent enough. Whose move
+ * it was says how long that is, never what was written, nor whether the
+ * other person has seen it.
+ */
+export function isGoing(row: ContactRow, meId: number | null, pending: Pending | undefined, now: number): boolean {
+	if (row.unreadCount > 0 || pending) return true;
+	const m = row.lastMessage;
+	if (!m) return false;
+	if (m.senderId === meId) return now - ms(m.createdAt) < ANSWERED_MS;
+	// (a reaction older than the newest message answered an earlier one)
+	const reacted = ms(row.reactedAt);
+	if (reacted && reacted >= ms(m.createdAt)) return now - reacted < ANSWERED_MS;
+	// (a capsule can be read only once it has opened)
+	return now - Math.max(ms(m.createdAt), ms(row.lastReadAt), ms(m.openedAt)) < UNANSWERED_MS;
+}
+
 /**
  * Where a chat belongs: Active Chats holds Saved Messages, pinned chats, the
- * chat on screen and chats with something unread or not yet seen by the
- * other person; the rest are contact cards. Archived chats are in neither.
+ * chat on screen and chats whose conversation is still going (isGoing); the
+ * rest are contact cards. Archived chats are in neither.
+ *
+ * Chats come into Active Chats at once but leave it only between sittings
+ * (state/sitting.ts): `now` is when this one began, `kept` that the chat has
+ * been going at some point of it.
  */
-export function sectionOf(row: ContactRow, openConvId: number | null, meId: number | null, pending?: Pending): Section {
+export function sectionOf(row: ContactRow, openConvId: number | null, meId: number | null, pending?: Pending, now = Date.now(), kept = false): Section {
 	if (row.isArchived && !row.isSaved) return "archived";
 	// (a group is a chat, never a contact card)
-	if (row.isSaved || isGroup(row) || row.isPinned || row.conversationId === openConvId || row.unreadCount > 0) return "active";
-	if (pending) return "active";
-	const m = row.lastMessage;
-	if (m && m.senderId === meId && !m.isSeen) return "active";
-	return "contacts";
+	if (row.isSaved || isGroup(row) || row.isPinned || row.conversationId === openConvId) return "active";
+	return kept || isGoing(row, meId, pending, now) ? "active" : "contacts";
 }
 
 const nameKey = (row: ContactRow) => displayName(row).toLocaleLowerCase();

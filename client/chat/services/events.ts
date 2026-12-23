@@ -16,6 +16,7 @@ import {
 } from "../state/contactModel";
 import { getComposer, resetComposer } from "../state/composerModel";
 import { ui, undoing, vanishing } from "../state/stores";
+import { serverNow } from "./clock";
 import { notify } from "./feedback";
 import { forgetChat } from "./navigation";
 import { on } from "./realtime";
@@ -245,6 +246,8 @@ function onPinned(d: ServerEvents["message:pinned"]): void {
 function onReaction(d: ServerEvents["reaction:updated"]): void {
 	patchIfNewer(d.conversationId, d.messageId, d.updatedAt, { reactions: d.reactions });
 	const me = meId();
+	// (a reaction of this user's may answer the other's message, or no longer do: the server knows)
+	if (d.actorId === me && !isGroup(getRow(d.conversationId))) refreshRowSoon(d.conversationId);
 	if ((d.action !== "added" && d.action !== "changed") || d.actorId === me) return;
 	const row = getRow(d.conversationId);
 	const m = getCache(d.conversationId)?.messages.find((x) => x.id === d.messageId);
@@ -271,6 +274,7 @@ function onSeen(d: ServerEvents["message:seen"]): void {
 		// read on another device of this user
 		unreadCount: byMe ? Math.max(0, r.unreadCount - d.messageIds.length) : r.unreadCount,
 		lastReadId: byMe ? Math.max(r.lastReadId, ...d.messageIds) : r.lastReadId,
+		lastReadAt: byMe ? serverNow() : r.lastReadAt,
 	}));
 }
 

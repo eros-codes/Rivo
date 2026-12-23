@@ -135,6 +135,10 @@ export interface ContactRow {
 	unreadCount: number;
 	/** how far this user has read (in a group "seen" is by anyone: what is unread for this user is newer than this) */
 	lastReadId: number;
+	/** when this user last read something new here (null: never) */
+	lastReadAt: string | null;
+	/** in a chat of two whose latest message is the other's: when this user answered it with a reaction (null: not) */
+	reactedAt: string | null;
 	contact: Person | null;
 	lastMessage: MessagePreview | null;
 	conversation: { id: number; createdAt: string; lastMessageAt: string | null } | null;

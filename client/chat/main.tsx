@@ -9,6 +9,7 @@ import { keys, read, write } from "../shared/lib/storage";
 import { applyStoredAppearance } from "../shared/lib/theme";
 import { markAllStale } from "./state/chatModel";
 import { getRow } from "./state/contactModel";
+import { watchSittings } from "./state/sitting";
 import { contacts, toasts, ui } from "./state/stores";
 import { serverNow } from "./services/clock";
 import { installEventHandlers } from "./services/events";
@@ -232,6 +233,7 @@ async function start(): Promise<void> {
 	installEventHandlers();
 	ignoreStrayDrops();
 	installExitFlush();
+	watchSittings();
 	listenToServiceWorker();
 	const link = takeLinkFromUrl();
 	const person = takePersonFromUrl();

@@ -14,6 +14,7 @@ import {
 	sortContacts,
 	upsertRow,
 } from "../../client/chat/state/contactModel";
+import { AWAY_MS, keepChats, letGo, sitting, watchSittings } from "../../client/chat/state/sitting";
 import { contacts } from "../../client/chat/state/stores";
 import { at, pending, preview, row } from "./support/fixtures";
 
@@ -24,10 +25,74 @@ test("sections: Saved, pinned, open and unread chats are active; archived apart"
 	assert.equal(sectionOf(row(2, { isPinned: true }), null, ME), "active");
 	assert.equal(sectionOf(row(3), 3, ME), "active", "the open chat");
 	assert.equal(sectionOf(row(4, { unreadCount: 2 }), null, ME), "active");
-	assert.equal(sectionOf(row(5, { lastMessage: preview(9, { senderId: ME, isSeen: false }) }), null, ME), "active", "my message not seen yet");
-	assert.equal(sectionOf(row(6, { lastMessage: preview(9, { senderId: ME, isSeen: true }) }), null, ME), "contacts");
+	assert.equal(sectionOf(row(5), null, ME), "contacts", "never written in");
+	assert.equal(sectionOf(row(6, { isArchived: true, lastMessage: preview(9) }), null, ME, undefined, Date.parse(at(9)), true), "archived", "even one going");
 	assert.equal(sectionOf(row(7), null, ME, pending("x")), "active", "something being sent");
 	assert.equal(sectionOf(row(8, { isArchived: true, unreadCount: 3 }), null, ME), "archived");
+});
+
+const HOUR = 60 * 60 * 1000;
+/** Is the chat active `hours` after at(0)? */
+const activeAt = (hours: number, r: ReturnType<typeof row>) => sectionOf(r, null, ME, undefined, Date.parse(at(0)) + hours * HOUR) === "active";
+
+test("an unread message keeps a chat active however old it is", () => {
+	assert.equal(activeAt(24 * 30, row(1, { unreadCount: 1, lastMessage: preview(0) })), true);
+});
+
+test("read and not answered: 48 hours, from when it was read", () => {
+	const read = row(1, { lastMessage: preview(0), lastReadAt: at(0) });
+	assert.equal(activeAt(47.9, read), true);
+	assert.equal(activeAt(48, read), false);
+	// it had been waiting for three days when it was read
+	const late = row(1, { lastMessage: preview(0), lastReadAt: at(72 * 60) });
+	assert.equal(activeAt(72 + 47, late), true);
+	assert.equal(activeAt(72 + 48, late), false);
+	// no reading time known: from when it was written
+	assert.equal(activeAt(47, row(1, { lastMessage: preview(0) })), true);
+	assert.equal(activeAt(49, row(1, { lastMessage: preview(0) })), false);
+	// a capsule: from when it opened
+	assert.equal(activeAt(100, row(1, { lastMessage: preview(0, { isTimeCapsule: true, openedAt: at(90 * 60) }), lastReadAt: at(1) })), true);
+});
+
+test("answered: one hour, by a message (seen or not) or by a reaction", () => {
+	for (const isSeen of [true, false]) {
+		const mine = row(1, { lastMessage: preview(0, { senderId: ME, isSeen }) });
+		assert.equal(activeAt(0.9, mine), true);
+		assert.equal(activeAt(1, mine), false);
+	}
+	const liked = row(1, { lastMessage: preview(0), lastReadAt: at(1), reactedAt: at(120) });
+	assert.equal(activeAt(2.9, liked), true);
+	assert.equal(activeAt(3, liked), false);
+	// they wrote again after it: that one is not answered
+	assert.equal(activeAt(5, row(1, { lastMessage: preview(121), reactedAt: at(120) })), true);
+});
+
+test("a chat that was going stays for the rest of the sitting; a new one starts after an hour out of sight", () => {
+	const old = row(1, { lastMessage: preview(0, { senderId: ME }) });
+	assert.equal(sectionOf(old, null, ME, undefined, Date.parse(at(600))), "contacts");
+	assert.equal(sectionOf(old, null, ME, undefined, Date.parse(at(600)), true), "active");
+
+	let now = 1_000_000;
+	let listener = () => {};
+	const doc = { visibilityState: "visible" as DocumentVisibilityState, addEventListener: (_: string, l: () => void) => void (listener = l), removeEventListener: () => {} };
+	const turn = (to: DocumentVisibilityState, after: number) => {
+		now += after;
+		doc.visibilityState = to;
+		listener();
+	};
+	watchSittings(() => now, doc as unknown as Document);
+	keepChats([1, 2]);
+	const first = sitting.get();
+	keepChats([2]);
+	assert.equal(sitting.get(), first, "nothing new: nothing to redraw");
+	letGo(2);
+	assert.deepEqual(sitting.get().kept, { 1: true });
+	turn("hidden", 5);
+	turn("visible", AWAY_MS - 1);
+	assert.deepEqual(sitting.get().kept, { 1: true }, "a short while away changes nothing");
+	turn("hidden", 5);
+	turn("visible", AWAY_MS);
+	assert.deepEqual(sitting.get(), { since: now, kept: {} });
 });
 
 test("active chats: Saved first, then pinned in their order, then the most recent", () => {

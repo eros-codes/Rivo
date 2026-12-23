@@ -4,6 +4,7 @@
 import { updateExisting } from "../state/chatModel";
 import { patchRow } from "../state/contactModel";
 import { ui } from "../state/stores";
+import { serverNow } from "./clock";
 import * as realtime from "./realtime";
 import { meId } from "./session";
 
@@ -47,6 +48,7 @@ async function flush(): Promise<void> {
 				unreadCount: unread,
 				// (how far this user has read: in a group, what is unread is newer than this)
 				lastReadId: Math.max(r.lastReadId, upToId),
+				lastReadAt: marked.size ? serverNow() : r.lastReadAt,
 				lastMessage: r.lastMessage && marked.has(r.lastMessage.id) ? { ...r.lastMessage, isSeen: true } : r.lastMessage,
 			}));
 		}

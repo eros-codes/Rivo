@@ -732,10 +732,21 @@ A message becomes seen when it has actually been visible on screen (Intersection
 is visible, and the connection is up. The server is sent `upToId`, not "mark everything seen";
 so a message that has just arrived and has not been seen does not become seen.
 
-### Chat placement (same rules as before)
+### Chat placement
 
-- **Active Chats**: Saved Messages, pinned chats, the open chat, chats with unread messages,
-  a chat where a message from me is being sent or my last message has not been seen yet.
+- **Active Chats**: Saved Messages, pinned chats, the open chat, and chats whose conversation is still
+  going (`isGoing` in `state/contactModel.ts`), which depends on whose move the last one was:
+
+  | The chat | Stays |
+  |---|---|
+  | something unread, or a message of mine being sent | until read / sent |
+  | read, not answered | 48 hours after it was read (`UNANSWERED_MS`) |
+  | answered: the last message, or a reaction to theirs, is mine | 1 hour (`ANSWERED_MS`) |
+
+  What was written is never looked at, nor whether the other person has seen it.
+- **Coming in is immediate, leaving is not**: a chat is taken away only between two *sittings*
+  (`state/sitting.ts`): on a page load, or when the page comes back after an hour out of sight.
+  Two exceptions, both the user's own doing: deleting the chat, and unpinning one that is no longer going.
 - **Contacts**: the rest (first those with messages, by recency, then those without messages, blocked ones last).
 - **Archived**: only in Settings → Archived Chats.
 

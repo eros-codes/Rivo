@@ -146,6 +146,40 @@ export async function unreadCounts(userId: number, convIds: number[]): Promise<M
 	return out;
 }
 
+/** How many of a chat's newest messages are looked at for a reaction that answers them. */
+const ANSWER_LOOKBACK = 20;
+
+/**
+ * In which of these chats `userId` answered with a reaction instead of a
+ * message, and when: a reaction to one of the messages that came after their
+ * own last one, made once the newest of those was there (liking the first of
+ * three before the third arrives does not answer the third; liking an older
+ * message, already answered, answers nothing).
+ */
+export async function reactionAnswers(userId: number, convIds: number[]): Promise<Map<number, Date>> {
+	const out = new Map<number, Date>();
+	if (convIds.length === 0) return out;
+	const rows = await prisma.$queryRaw<{ conversationId: number; at: Date }[]>`
+		SELECT c."id" AS "conversationId", max(r."createdAt") AS "at"
+		FROM unnest(${convIds}::int[]) AS c("id")
+		CROSS JOIN LATERAL (
+			SELECT x."id", x."createdAt",
+				max(x."createdAt") OVER () AS "newestAt",
+				bool_or(x."senderId" = ${userId}) OVER (ORDER BY x."createdAt" DESC, x."id" DESC) AS "answered"
+			FROM (
+				SELECT m."id", m."createdAt", m."senderId" FROM "Message" m
+				WHERE m."conversationId" = c."id" AND NOT m."isDeleted"
+				ORDER BY m."createdAt" DESC, m."id" DESC
+				LIMIT ${ANSWER_LOOKBACK}
+			) x
+		) w
+		JOIN "MessageReaction" r ON r."messageId" = w."id" AND r."userId" = ${userId}
+		WHERE NOT w."answered" AND r."createdAt" >= w."newestAt"
+		GROUP BY c."id"`;
+	for (const r of rows) out.set(r.conversationId, r.at);
+	return out;
+}
+
 /**
  * Moves `userId`'s pointer in a chat forward to `upToId` (the newest message
  * their device has shown; all of it when null) and returns the messages it

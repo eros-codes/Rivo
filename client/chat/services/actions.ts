@@ -7,6 +7,7 @@ import { clearUpTo, getCache, insertPinned, patchMessage, removeFromCache, updat
 import { getRow, patchRow, realName, removeRow, toPreview, upsertRow } from "../state/contactModel";
 import { memberOf } from "../state/groupModel";
 import { patchComposer } from "../state/composerModel";
+import { letGo } from "../state/sitting";
 import { contacts, session, ui, undoing } from "../state/stores";
 import type { ForwardSource } from "../state/types";
 import { showToast } from "./feedback";
@@ -277,7 +278,10 @@ export function deleteChat(row: ContactRow): void {
 			await conversationsApi.clear(convId, upToId);
 			if (upToId !== null) updateExisting(convId, (c) => clearUpTo(c, upToId));
 			const last = getRow(convId)?.lastMessage;
-			if (!last || upToId === null || last.id <= upToId) patchRow(convId, { lastMessage: null, unreadCount: 0 });
+			if (!last || upToId === null || last.id <= upToId) {
+				patchRow(convId, { lastMessage: null, unreadCount: 0 });
+				letGo(convId);
+			}
 			// something newer arrived meanwhile: the server has its unread count
 			else refreshRowSoon(convId);
 			undoing.set((s) => {

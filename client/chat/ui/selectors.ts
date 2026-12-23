@@ -1,8 +1,9 @@
 // Hooks that read derived views of the state (lists, the open chat).
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { ContactRow } from "../../shared/api/types";
 import { shallowEqual, useStore } from "../../shared/lib/store";
-import { folderOf, sectionOf, sortActive, sortContacts } from "../state/contactModel";
+import { folderOf, isGoing, sectionOf, sortActive, sortContacts } from "../state/contactModel";
+import { keepChats, sitting } from "../state/sitting";
 import { contacts, outbox, session, ui } from "../state/stores";
 import type { Pending } from "../state/types";
 
@@ -35,6 +36,15 @@ export function useChatLists(): ChatLists {
 	const openConvId = useStore(ui, (s) => s.openConvId);
 	const meId = useStore(session, (s) => s.me?.id ?? null);
 	const pending = useNewestPending();
+	const { since, kept } = useStore(sitting, (s) => s);
+	// a chat that is going now stays until the next sitting, whatever happens in it meanwhile
+	useEffect(() => {
+		keepChats(
+			Object.values(byConv)
+				.filter((r) => folderOf(r) === "people" && !r.isSaved && isGoing(r, meId, pending[r.conversationId], since))
+				.map((r) => r.conversationId),
+		);
+	}, [byConv, meId, pending, since]);
 	return useMemo(() => {
 		const active: ContactRow[] = [];
 		const list: ContactRow[] = [];
@@ -42,7 +52,7 @@ export function useChatLists(): ChatLists {
 		const channels: ContactRow[] = [];
 		const archived: ContactRow[] = [];
 		for (const row of Object.values(byConv)) {
-			const section = sectionOf(row, openConvId, meId, pending[row.conversationId]);
+			const section = sectionOf(row, openConvId, meId, pending[row.conversationId], since, !!kept[row.conversationId]);
 			const folder = folderOf(row);
 			if (section !== "archived" && folder === "groups") groups.push(row);
 			else if (section !== "archived" && folder === "channels") channels.push(row);
@@ -57,7 +67,7 @@ export function useChatLists(): ChatLists {
 			channels: sortActive(channels, pending),
 			archived: archived.sort((a, b) => b.id - a.id),
 		};
-	}, [byConv, openConvId, meId, pending]);
+	}, [byConv, openConvId, meId, pending, since, kept]);
 }
 
 export function useRow(convId: number | null): ContactRow | null {

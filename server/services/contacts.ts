@@ -11,7 +11,7 @@ import { emitToUser } from "../realtime/registry.ts";
 import { log } from "../utils/logger.ts";
 import { messageOf } from "../utils/errors.ts";
 import { iso, isoOrNull } from "../utils/wire.ts";
-import { pairKeyOf, unreadCounts, withReadState } from "./conversations.ts";
+import { pairKeyOf, reactionAnswers, unreadCounts, withReadState } from "./conversations.ts";
 import { invalidateConversation } from "./caches.ts";
 import type { ContactRow, MessagePreview, Person } from "../../shared/api.ts";
 import { ADMIN_RIGHTS } from "../../shared/schemas/groups.ts";
@@ -94,12 +94,15 @@ export async function serializeList(rows: ListRecord[], viewerId: number): Promi
 	const otherOf = (r: ListRecord) =>
 		r.conversation.type === "group" || r.conversation.type === "channel" ? undefined : (r.conversation.members.find((m) => m.userId !== viewerId) ?? r.conversation.members.find((m) => m.userId === viewerId));
 	const others = rows.map((r) => otherOf(r)?.userId).filter((id): id is number => Number.isInteger(id) && id !== viewerId);
-	const [rel, names, blocks, unread, previews] = await Promise.all([
+	// (chats of two where the other wrote last: a reaction may have answered it)
+	const theirs = rows.filter((r) => r.conversation.type === "direct" && r.conversation.messages[0] && r.conversation.messages[0].senderId !== viewerId).map((r) => r.conversationId);
+	const [rel, names, blocks, unread, previews, answers] = await Promise.all([
 		relationsFor(viewerId, others),
 		prisma.contact.findMany({ where: { ownerId: viewerId, contactId: { in: others } }, select: { contactId: true, nickname: true } }),
 		prisma.block.findMany({ where: { blockerId: viewerId, blockedId: { in: others } }, select: { blockedId: true } }),
 		unreadCounts(viewerId, rows.map((r) => r.conversationId)),
 		withReadState(rows.flatMap((r) => r.conversation.messages)),
+		reactionAnswers(viewerId, theirs),
 	]);
 	const now = new Date();
 	return rows.map((r) => {
@@ -148,6 +151,8 @@ export async function serializeList(rows: ListRecord[], viewerId: number): Promi
 			isContact: isSaved || (!isGroup && names.some((n) => n.contactId === otherId)),
 			unreadCount: unread.get(r.conversationId) ?? 0,
 			lastReadId: r.lastReadId,
+			lastReadAt: isoOrNull(r.lastReadAt),
+			reactedAt: isoOrNull(answers.get(r.conversationId) ?? null),
 			contact,
 			lastMessage,
 			conversation: { id: r.conversation.id, createdAt: iso(r.conversation.createdAt), lastMessageAt: isoOrNull(r.conversation.lastMessageAt) },

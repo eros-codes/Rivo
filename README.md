@@ -58,7 +58,7 @@ npm run build && npm run test:e2e  # in a browser (once: npx playwright install 
 npm run loadtest                   # many people chatting at once, measured (not part of check)
 ```
 
-85 unit, 179 API and 75 browser tests. They also run on every push, in GitHub Actions, the browser
+87 unit, 179 API and 75 browser tests. They also run on every push, in GitHub Actions, the browser
 ones in Firefox and WebKit too.
 
 ## Where things are

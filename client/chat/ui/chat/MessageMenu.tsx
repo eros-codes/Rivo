@@ -16,6 +16,7 @@ import { can } from "../../../../shared/groups.ts";
 import { plainText } from "../../../../shared/format.ts";
 import { ui } from "../../state/stores";
 import { music, queueNext } from "../../services/music";
+import { noteReach } from "./noteShape";
 
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
 const BAR_GAP = 10;
@@ -37,6 +38,37 @@ interface Layout {
 }
 
 /**
+ * A video message's own shape, for the dimming around it (its bubble is only
+ * an invisible box): the outline and its reactions, which lie on its
+ * shoulder, as one shape. One, because two that overlap would be dimmed
+ * again where they do.
+ */
+function noteHole(shape: HTMLElement, badges: HTMLElement[], mine: boolean, lift: number): string {
+	const r = shape.getBoundingClientRect();
+	const cx = r.left + r.width / 2;
+	const cy = r.top + r.height / 2;
+	const half = r.width / 2;
+	const pills = badges.map((b) => b.getBoundingClientRect());
+	const inPill = (b: DOMRect, x: number, y: number) => {
+		const round = b.height / 2;
+		const px = Math.max(b.left + round, Math.min(b.right - round, x));
+		return Math.hypot(x - px, y - b.top - round) <= round;
+	};
+	const far = Math.max(half, ...pills.map((b) => Math.hypot(Math.max(cx - b.left, b.right - cx), Math.max(cy - b.top, b.bottom - cy))));
+	const points: string[] = [];
+	const STEPS = 480;
+	for (let i = 0; i < STEPS; i++) {
+		const a = (i / STEPS) * 2 * Math.PI;
+		const [c, s] = [Math.cos(a), Math.sin(a)];
+		const own = half * noteReach(a, mine);
+		let reach = own;
+		if (pills.length) for (let d = far; d > own; d -= 0.5) if (pills.some((b) => inPill(b, cx + d * c, cy + d * s))) { reach = d; break; }
+		points.push(`${(cx + reach * c).toFixed(1)} ${(cy + reach * s - lift).toFixed(1)}`);
+	}
+	return `M${points.join("L")}Z`;
+}
+
+/**
  * The dimming, with a hole the shape of the message where it ends up. (The
  * dimming lives on the page itself, above the chat's own layer, so the
  * message cannot be raised over it: it is left out of it instead.)
@@ -54,6 +86,17 @@ function dimmingAround(bubble: HTMLElement, top: number, vw: number, vh: number)
 	const cs = getComputedStyle(bubble);
 	const max = Math.min(r.width, r.height) / 2;
 	const rad = (v: string) => Math.min(max, parseFloat(v) || 0);
+	const note = bubble.classList.contains("bare") ? bubble.querySelector<HTMLElement>(".note-shape") : null;
+	if (note) {
+		const holes = [noteHole(note, [...bubble.querySelectorAll<HTMLElement>(".reaction-badge")], bubble.classList.contains("outgoing"), lift)];
+		// its length, its time, and what is above it: each its own box
+		for (const el of bubble.querySelectorAll<HTMLElement>(".note-info, .chat-message-meta, .chat-reply, .chat-forwarded-label, .chat-sender")) {
+			const b = el.getBoundingClientRect();
+			const rr = Math.min(b.height / 2, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0);
+			if (b.width) holes.push(box(b.left, b.top - lift, b.right, b.bottom - lift, [rr, rr, rr, rr]));
+		}
+		return `path(evenodd, "M0 0H${vw}V${vh}H0Z ${holes.join(" ")}")`;
+	}
 	const shapes = [box(r.left, top, r.right, top + r.height, [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].map(rad))];
 	// its reactions sit on its top edge, half outside its box: the part above it
 	// stays clear too (only that part: two holes overlapping would dim again)
@@ -140,6 +183,8 @@ export function MessageMenu({
 		liftPx.current = lift;
 		bubble.style.transition = `transform ${MENU_MS}ms ${EASE}`;
 		bubble.style.zIndex = "var(--z-dimming)";
+		// (a video message puts the line around it away meanwhile)
+		bubble.dataset.menu = "open";
 		bubble.style.transform = lift ? `translateY(-${lift}px)` : "";
 		// (placed and painted see-through first, then everything fades in together)
 		let frame = 0;
@@ -157,6 +202,7 @@ export function MessageMenu({
 			lifted.current = null;
 			// gone: the rest has faded, now the message goes back down to its place
 			bubble.style.transform = "";
+			delete bubble.dataset.menu;
 			settling.set(
 				bubble,
 				window.setTimeout(() => {

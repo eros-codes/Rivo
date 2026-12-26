@@ -142,13 +142,13 @@ test("a video message: a tap turns the button to the camera, holding records; it
 	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/note-held.png` });
 	await lock.slide(0, -100);
 	await lock.release();
-	await expect(A.page.locator(".voice-rec-time")).toHaveText("0:02", { timeout: 6000 });
+	await expect(A.page.locator(".voice-rec-time")).toHaveText("0:05", { timeout: 9000 });
 	if (SHOTS) await A.page.screenshot({ path: `${SHOTS}/note-locked.png` });
 	await A.page.locator("button.voice-send[aria-label='Send video message']").click();
 	await expect(A.page.locator(".note-stage")).toHaveCount(0);
 
 	const note = B.page.locator(".chat-message.bare .note-player");
-	await expect(note.locator(".note-info")).toHaveText(/^0:0[23]$/);
+	await expect(note.locator(".note-info")).toHaveText(/^0:0[56]$/);
 	const row = (await ann!.db<{ id: number; kind: string; thumbKey: string | null }[]>("attachment", "findMany", { where: { conversationId: ab } }))[0]!;
 	expect([row.kind, row.thumbKey !== null]).toEqual(["note", true]);
 	await expect(B.page.getByText("📹 Video message").first()).toBeVisible();
@@ -169,8 +169,69 @@ test("a video message: a tap turns the button to the camera, holding records; it
 	await expect.poll(async () => (await note.locator(".note-shape").boundingBox())!.width).toBeGreaterThan(small + 30);
 	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/note-aloud.png` });
 	await expect(A.page.locator(".note-player .note-unheard"), "played").toHaveCount(0);
+
+	// the line around it taken hold of: turned to a third, it plays on from there; paused, it stays where it is put
+	const ring = note.locator(".note-ring.seek");
+	const at = () => film.evaluate((v: HTMLVideoElement) => v.currentTime);
+	const total = live((await ben!.get<"GET /api/conversations/:id/messages">(`/api/conversations/${ab}/messages`)).data.messages[0]!).attachment!.meta.durationMs! / 1000;
+	await note.locator("button.note-shape").click();
+	await expect(note.locator("button.note-shape")).toHaveAttribute("aria-label", "Play video message");
+	// (once it has grown to its size)
+	await expect.poll(async () => (await note.locator(".note-shape").boundingBox())!.width).toBeGreaterThan(251.5);
+	await B.page.waitForTimeout(400);
+	const box = (await note.locator(".note-shape").boundingBox())!;
+	const on = (turn: number) => {
+		const a = -Math.PI / 2 + turn * 2 * Math.PI;
+		return [box.x + box.width / 2 + Math.cos(a) * box.width * 0.51, box.y + box.height / 2 + Math.sin(a) * box.height * 0.51] as const;
+	};
+	await B.page.mouse.move(...on(0.02));
+	await B.page.mouse.down();
+	const turnTo = async (...turns: number[]) => {
+		for (const t of turns) await B.page.mouse.move(...on(t), { steps: 2 });
+	};
+	await turnTo(0.12, 0.25, 0.37, 0.5, 0.62, 0.75);
+	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/note-seek.png` });
+	// past the top: it waits at its end, it does not start over
+	await turnTo(0.85, 0.96, 0.04);
+	await expect.poll(at).toBeGreaterThan(total * 0.85);
+	await turnTo(0.96, 0.85, 0.75);
+	await B.page.mouse.up();
+	await expect.poll(at).toBeGreaterThan(total * 0.6);
+	expect(await at()).toBeLessThan(total * 0.9);
+	await expect(note.locator("button.note-shape"), "still paused").toHaveAttribute("aria-label", "Play video message");
+	await ring.focus();
+	await B.page.keyboard.press("ArrowLeft");
+	await expect.poll(at).toBeLessThan(total * 0.6);
+	// playing: back to near its start, and on
+	await note.locator("button.note-shape").click();
+	await B.page.mouse.move(...on(0.5));
+	await B.page.mouse.down();
+	await turnTo(0.37, 0.25, 0.1);
+	await B.page.mouse.up();
+	await expect(note.locator("button.note-shape"), "goes on playing").toHaveAttribute("aria-label", "Pause video message");
+	const from = await at();
+	await expect.poll(at).toBeGreaterThan(from + 0.3);
+
+	// its menu: the dimming follows its shape, with nothing of a box around it
+	await note.locator("button.note-shape").click();
+	await note.click({ button: "right" });
+	const dimming = B.page.locator(".chat-overlay.visible");
+	await expect(dimming).toBeVisible();
+	if (SHOTS) await B.page.waitForTimeout(400);
+	if (SHOTS) await B.page.screenshot({ path: `${SHOTS}/note-menu.png` });
+	const dimmed = await dimming.evaluate((el) => {
+		const b = document.querySelector(".chat-message.bare .note-shape")!.getBoundingClientRect();
+		// (what the dimming's outline leaves out is not hit)
+		const hit = (x: number, y: number) => document.elementsFromPoint(b.left + b.width * x, b.top + b.height * y).includes(el);
+		return { middle: hit(0.5, 0.5), corner: hit(0.005, 0.005) };
+	});
+	expect(dimmed).toEqual({ middle: false, corner: true });
+	await B.page.keyboard.press("Escape");
+	await expect(B.page.locator(".chat-overlay")).toHaveCount(0);
+	if ((await note.locator("button.note-shape").getAttribute("aria-label")) === "Play video message") await note.locator("button.note-shape").click();
+
 	// at its end: small and silent again
-	await expect(note.locator(".note-ring")).toHaveCount(0, { timeout: 8000 });
+	await expect(note.locator(".note-ring")).toHaveCount(0, { timeout: 15_000 });
 	await expect.poll(playing).toEqual({ on: true, muted: true, square: true });
 
 	// the button stays as it was left

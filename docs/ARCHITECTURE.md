@@ -709,7 +709,9 @@ UI (React)  ──reads──▶  stores  ◀──writes──  services  ◀�
   stops and sends. Behind another app it pauses. The frame it ended on goes as its poster. In the chat it
   is its own soft shape (`noteShape.ts`: worked out once, a CSS `clip-path` and the ring's path), with no
   bubble; it plays silent by itself while on screen (not with "reduce motion" or data saver, nor from a
-  time capsule), and with its sound from the start on a tap, which is what marks it played.
+  time capsule), and with its sound from the start on a tap, which is what marks it played. The line around it
+  is a slider: taken hold of anywhere and turned (or with the arrow keys), the film follows. The message
+  menu's dimming is cut to the shape and its reactions (`noteHole` in `MessageMenu.tsx`).
 - **Voice messages**: a bar over the box shows the time and the sound's loudness. At 10
   minutes it stops and sends by itself; a hold shorter than a moment sends nothing. It is recorded as
   AAC in MP4 where the browser can (it plays on every phone, iPhones included), otherwise Opus in

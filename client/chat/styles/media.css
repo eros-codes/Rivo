@@ -880,6 +880,34 @@ button.onetime-cover:active .onetime-eye {
 .note-ring-track {
 	stroke: rgba(127, 127, 127, 0.35);
 }
+/* taken hold of: anywhere on the line, with room for a finger */
+.note-ring.seek {
+	touch-action: none;
+}
+.note-ring-grip {
+	stroke: transparent;
+	stroke-width: 15;
+	pointer-events: stroke;
+	cursor: grab;
+}
+.dragging .note-ring-grip {
+	cursor: grabbing;
+}
+.note-ring-knob {
+	fill: #fff;
+	stroke: var(--accent);
+	stroke-width: 1.2;
+	transform-box: fill-box;
+	transform-origin: center;
+	transition: scale 0.15s ease;
+}
+.dragging .note-ring-knob,
+.note-ring.seek:focus-visible .note-ring-knob {
+	scale: 1.6;
+}
+.note-ring.seek:focus-visible {
+	outline: none;
+}
 .note-ring-done {
 	stroke: var(--accent);
 }
@@ -961,9 +989,23 @@ button.onetime-cover:active .onetime-eye {
 	margin-right: 0.9rem;
 	align-items: flex-end;
 }
+.note-box {
+	position: relative;
+	width: fit-content;
+}
+/* (put away while its menu is open: only its shape stays lit) */
+.note-ring.seek {
+	transition: opacity 0.15s ease;
+}
+[data-menu] .note-ring.seek {
+	opacity: 0;
+}
 .note-player {
 	position: relative;
 	padding-bottom: 1.75rem;
+	transition:
+		padding 0.3s ease,
+		margin 0.3s ease;
 }
 .note-shape {
 	position: relative;
@@ -977,6 +1019,16 @@ button.onetime-cover:active .onetime-eye {
 	scroll-margin: 6rem 0 7rem;
 	transition: width 0.34s cubic-bezier(0.3, 1.35, 0.5, 1);
 	-webkit-touch-callout: none;
+}
+/* (room for the line, its knob and the finger on it) */
+.note-player.aloud {
+	padding: 0.5rem 0 2.35rem;
+}
+.incoming .note-player.aloud {
+	margin-left: 0.4rem;
+}
+.outgoing .note-player.aloud {
+	margin-right: 0.4rem;
 }
 .note-player.aloud .note-shape {
 	width: min(18rem, 76vw);
@@ -1062,6 +1114,16 @@ button.onetime-cover:active .onetime-eye {
 .chat-message.bare .chat-reply *,
 .chat-message.bare .capsule-sender-label * {
 	color: #fff;
+}
+/* on the shape's shoulder, not in the empty corner beside it */
+.chat-message.bare .reaction-badge-wrap {
+	top: -4px;
+}
+.chat-message.incoming.bare .reaction-badge-wrap {
+	right: 2px;
+}
+.chat-message.outgoing.bare .reaction-badge-wrap {
+	left: 2px;
 }
 /* jumped to: there is no bubble to light up */
 .chat-message.bare.highlight-incoming-reply .note-film,

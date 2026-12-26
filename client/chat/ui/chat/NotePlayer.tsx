@@ -2,14 +2,14 @@
 // while it is on screen. A tap plays it from its start with its sound, a
 // little bigger, a line running around it; another pauses it. Its recipient
 // playing it with sound is what marks it seen for its sender.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
 import type { WireAttachment } from "../../../shared/api/types";
 import { prefersReducedMotion } from "../../../shared/lib/hooks";
 import { Icons } from "../../../shared/ui/icons";
 import { showToast } from "../../services/feedback";
 import { cachedPicture, loadPoster, markPlayed, safePreview, videoAddress } from "../../services/media";
 import { claimSound, releaseSound } from "../../services/sound";
-import { NOTE_CLIP, NOTE_PATH } from "./noteShape";
+import { NOTE_CLIP, NOTE_PATH, noteFraction, notePoint, noteTurn } from "./noteShape";
 import { clockDuration } from "./VoicePlayer";
 
 /** Someone saving data, or who asked for less motion, plays them with a tap only. */
@@ -20,6 +20,9 @@ let recordedAt: { box: DOMRect; at: number } | null = null;
 export function noteRecordedAt(box: DOMRect | null): void {
 	recordedAt = box && { box, at: Date.now() };
 }
+
+/** One press of an arrow key moves it this far. */
+const KEY_STEP_S = 2;
 
 /** The line around it: `done` 0…1 (null: none, only while it plays or records). */
 export function NoteRing({ mine, ref }: { mine: boolean; ref: Ref<SVGPathElement> }) {
@@ -52,6 +55,10 @@ export function NotePlayer({ attachment: a, localPoster = null, durationMs, mess
 	const box = useRef<HTMLButtonElement>(null);
 	const video = useRef<HTMLVideoElement>(null);
 	const ring = useRef<SVGPathElement>(null);
+	const knob = useRef<SVGCircleElement>(null);
+	/** the finger on the line: where it has taken it to (0–1), and whether it was playing */
+	const drag = useRef<{ id: number; f: number; playing: boolean } | null>(null);
+	const [dragging, setDragging] = useState(false);
 	const pauseThis = useRef(() => video.current?.pause());
 	const [seen, setSeen] = useState(false);
 	/** "silent": by itself, or not at all; "sound": the user plays it; "paused": they paused that */
@@ -104,20 +111,29 @@ export function NotePlayer({ attachment: a, localPoster = null, durationMs, mess
 		return () => document.removeEventListener("visibilitychange", run);
 	}, [auto, here, state]);
 
+	const paint = (f: number) => {
+		ring.current?.setAttribute("stroke-dasharray", `${f.toFixed(4)} 2`);
+		const [x, y] = notePoint(f, mine);
+		knob.current?.setAttribute("cx", x.toFixed(2));
+		knob.current?.setAttribute("cy", y.toFixed(2));
+		setPosition(Math.floor((f * durationMs) / 1000));
+	};
+	const paintRef = useRef(paint);
+	paintRef.current = paint;
+
 	// the line around it
 	useEffect(() => {
-		if (state !== "sound") return undefined;
+		if (state === "silent" || dragging) return undefined;
 		let frame = 0;
 		const step = () => {
 			frame = requestAnimationFrame(step);
 			const v = video.current;
 			if (!v) return;
-			ring.current?.setAttribute("stroke-dasharray", `${Math.min(1, (v.currentTime * 1000) / (durationMs || 1)).toFixed(4)} 2`);
-			setPosition(Math.floor(v.currentTime));
+			paintRef.current(Math.min(1, (v.currentTime * 1000) / (durationMs || 1)));
 		};
 		frame = requestAnimationFrame(step);
 		return () => cancelAnimationFrame(frame);
-	}, [state, durationMs]);
+	}, [state, durationMs, dragging]);
 
 	useEffect(() => {
 		const pause = pauseThis.current;
@@ -191,6 +207,60 @@ export function NotePlayer({ attachment: a, localPoster = null, durationMs, mess
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [here]);
 
+	// the line is taken hold of and turned: the film follows, silent, and goes on from there
+	const seekTo = (f: number) => {
+		const v = video.current;
+		paint(f);
+		// (one jump at a time: the next one once it has arrived, so the film keeps up)
+		if (v && !v.seeking) v.currentTime = (f * durationMs) / 1000;
+	};
+	/** Where a finger is from the middle, in halves of the shape. */
+	const fromMiddle = (e: ReactPointerEvent<SVGElement>): [number, number] => {
+		const r = box.current!.getBoundingClientRect();
+		return [((e.clientX - r.left) / r.width) * 2 - 1, ((e.clientY - r.top) / r.height) * 2 - 1];
+	};
+	/** (never quite its end: there it would stop, and the line go) */
+	const last = 1 - Math.min(0.5, 150 / (durationMs || 1));
+	const onRingDown = (e: ReactPointerEvent<SVGElement>) => {
+		// (not a swipe, nor a long press, of the message)
+		e.stopPropagation();
+		const v = video.current;
+		if (!v || drag.current || (e.pointerType === "mouse" && e.button !== 0)) return;
+		e.preventDefault();
+		e.currentTarget.setPointerCapture(e.pointerId);
+		const f = Math.min(last, noteFraction(...fromMiddle(e), mine));
+		drag.current = { id: e.pointerId, f, playing: state === "sound" };
+		setDragging(true);
+		v.pause();
+		seekTo(f);
+	};
+	const onRingMove = (e: ReactPointerEvent<SVGElement>) => {
+		const d = drag.current;
+		if (!d || d.id !== e.pointerId) return;
+		d.f = Math.min(last, noteTurn(d.f, ...fromMiddle(e), mine));
+		seekTo(d.f);
+	};
+	const onRingUp = (e: ReactPointerEvent<SVGElement>) => {
+		const d = drag.current;
+		if (!d || d.id !== e.pointerId) return;
+		drag.current = null;
+		setDragging(false);
+		const v = video.current;
+		if (!v) return;
+		v.currentTime = (d.f * durationMs) / 1000;
+		if (d.playing) playAloud(v, false);
+		// (its sound was let go of at the end, if it was taken there: a tap goes on from here)
+		else setState("paused");
+	};
+	const onRingKey = (e: ReactKeyboardEvent<SVGElement>) => {
+		const v = video.current;
+		const by = e.key === "ArrowRight" || e.key === "ArrowUp" ? KEY_STEP_S : e.key === "ArrowLeft" || e.key === "ArrowDown" ? -KEY_STEP_S : 0;
+		if (!v || !by) return;
+		e.preventDefault();
+		e.stopPropagation();
+		v.currentTime = Math.min((last * durationMs) / 1000, Math.max(0, v.currentTime + by));
+	};
+
 	const aloud = state !== "silent";
 	const left = aloud ? Math.max(0, durationMs - position * 1000) : durationMs;
 	const preview = safePreview(a?.preview);
@@ -209,21 +279,25 @@ export function NotePlayer({ attachment: a, localPoster = null, durationMs, mess
 						preload="auto"
 						disablePictureInPicture
 						onPlaying={() => setMoving(true)}
-						onPause={() => setState((s) => (s === "sound" && !video.current?.ended ? "paused" : s))}
+						onPause={() => setState((s) => (s === "sound" && !drag.current && !video.current?.ended ? "paused" : s))}
 						onEnded={() => {
+							// (taken to its end by the finger on the line: that may turn back)
+							if (drag.current) return;
 							releaseSound(pauseThis.current);
+							// (its menu is open: it keeps its size, the dimming is cut to it)
+							if (box.current?.closest("[data-menu]")) return setState("paused");
 							setState("silent");
 							setPosition(0);
 						}}
 					/>
 				)}
 			</span>
-			{aloud && <NoteRing mine={mine} ref={ring} />}
 			{children ?? (state !== "sound" && <span className="note-badge">{state === "paused" || !moving ? <Icons.Play /> : <Icons.Mute />}</span>)}
 		</>
 	);
 	return (
-		<div className={`note-player${aloud ? " aloud" : ""}`}>
+		<div className={`note-player${aloud ? " aloud" : ""}${dragging ? " dragging" : ""}`}>
+			<div className="note-box">
 			{a && !passive ? (
 				<button
 					ref={box}
@@ -242,6 +316,31 @@ export function NotePlayer({ attachment: a, localPoster = null, durationMs, mess
 					{inside}
 				</span>
 			)}
+			{aloud && (
+				<svg
+					className="note-ring seek"
+					viewBox="0 0 100 100"
+					role="slider"
+					tabIndex={0}
+					aria-label="Position in the video message"
+					aria-valuemin={0}
+					aria-valuemax={Math.round(durationMs / 1000)}
+					aria-valuenow={position}
+					aria-valuetext={clockDuration(position * 1000)}
+					onPointerDown={onRingDown}
+					onPointerMove={onRingMove}
+					onPointerUp={onRingUp}
+					onPointerCancel={onRingUp}
+					onClick={(e) => e.stopPropagation()}
+					onKeyDown={onRingKey}
+				>
+					<path d={NOTE_PATH[shape]} className="note-ring-grip" />
+					<path d={NOTE_PATH[shape]} className="note-ring-track" />
+					<path ref={ring} d={NOTE_PATH[shape]} className="note-ring-done" pathLength={1} strokeDasharray="0 2" />
+					<circle ref={knob} className="note-ring-knob" cx={50} cy={0} r={2.6} />
+				</svg>
+			)}
+			</div>
 			<span className="note-info">
 				{clockDuration(left)}
 				{!playedAt && a && <span className="note-unheard" aria-label="Not played yet" />}

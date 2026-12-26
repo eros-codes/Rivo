@@ -3,7 +3,7 @@
 // the outbox in order, so messages arrive in the order they were written.
 // A retry after a lost answer is harmless: the server keeps one copy per id.
 import { contactsApi } from "../../shared/api/endpoints";
-import type { LiveMessage, SendPayload, WireMessage } from "../../shared/api/types";
+import type { LiveMessage, SendPayload, StickerRef, WireMessage } from "../../shared/api/types";
 import { randomId } from "../../shared/lib/ids";
 import { applyWire, updateExisting } from "../state/chatModel";
 import { getRow, patchRow, toPreview } from "../state/contactModel";
@@ -171,6 +171,7 @@ function payloadOf(p: Pending): SendPayload {
 		out.isTimeCapsule = true;
 		out.scheduledFor = p.scheduledFor;
 	}
+	if (p.sticker) out.sticker = p.sticker;
 	return out;
 }
 
@@ -455,6 +456,45 @@ export function sendText(convId: number, rawText: string, opts: SendOptions = {}
 	unarchive(convId);
 	void pump();
 	return true;
+}
+
+/** Sends a sticker (a reference to one in the catalog) as its own message. */
+export function sendSticker(convId: number, sticker: StickerRef): void {
+	const p: Pending = {
+		clientId: randomId(),
+		conversationId: convId,
+		text: "",
+		createdAt: stamp(),
+		replyTo: null,
+		forwardedFrom: null,
+		forwardOf: null,
+		isOneTime: false,
+		isTimeCapsule: false,
+		scheduledFor: null,
+		status: "queued",
+		error: null,
+		batchId: null,
+		sticker,
+	};
+	outbox.set((s) => ({ ...s, [p.clientId]: p }));
+	stopTyping();
+	unarchive(convId);
+	void pump();
+}
+
+/** Sends one of the user's own stickers: its bytes are fetched and sent as an encrypted "sticker" attachment. */
+export async function sendCustomSticker(convId: number, stickerId: number): Promise<void> {
+	let blob: Blob;
+	try {
+		const res = await fetch(`/api/stickers/mine/${stickerId}`, { credentials: "same-origin", cache: "no-store" });
+		if (!res.ok) throw new Error(String(res.status));
+		blob = await res.blob();
+	} catch {
+		showToast("Couldn't send that sticker.", { icon: "error" });
+		return;
+	}
+	const file: LocalFile = { kind: "sticker", blob, name: "sticker.webp", mime: "image/webp", url: URL.createObjectURL(blob) };
+	sendFiles(convId, [file], "");
 }
 
 /** Sends a part of a song (`song`, a song message) to a chat, as one's own message with a note. */

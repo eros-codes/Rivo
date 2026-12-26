@@ -967,7 +967,8 @@ button.onetime-cover:active .onetime-eye {
 }
 
 /* in the chat: its own shape, no bubble around it */
-.chat-message.has-media.bare {
+.chat-message.has-media.bare,
+.chat-message.sticker-message {
 	width: auto;
 	max-width: 88%;
 	padding: 0;
@@ -976,6 +977,16 @@ button.onetime-cover:active .onetime-eye {
 	box-shadow: none;
 	border-radius: 0;
 	gap: 0.3rem;
+}
+/* a sticker is just its image, free of any bubble */
+.chat-sticker {
+	width: 9.5rem;
+	height: 9.5rem;
+	max-width: 40vw;
+	max-height: 40vw;
+	object-fit: contain;
+	user-select: none;
+	-webkit-user-drag: none;
 }
 .chat-message.bare::after,
 .chat:not(.selection-mode) .chat-message.bare::before {

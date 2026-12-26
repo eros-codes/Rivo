@@ -10,6 +10,7 @@ import type { Login, Logout, Register, RequestPasswordReset, ResetPassword, Send
 import type { AddContact, UpdateContact } from "./schemas/contacts.ts";
 import type { AddMembers, AdminRight, CreateGroup, GroupRole, SetMemberRole, UpdateGroup } from "./schemas/groups.ts";
 import type { DeleteMessages, EditMessage, ForwardMessages, SendMessage } from "./schemas/messages.ts";
+import type { StickerPack } from "./stickers.ts";
 import type { CreateAttachment } from "./schemas/media.ts";
 import type { MediaKind } from "./media.ts";
 import type { RecordListens, SaveDna, SaveLove } from "./schemas/music.ts";
@@ -187,6 +188,8 @@ export interface LiveMessage {
 	clip?: { startMs: number; endMs: number } | null;
 	/** a reply to a song: the moment of it the reply is about (ms) */
 	replyAtMs?: number | null;
+	/** a sticker message: which sticker it is (kind === "sticker"; text is null) */
+	sticker?: StickerRef | null;
 	reactions: Reaction[];
 	createdAt: string;
 	updatedAt: string;
@@ -310,7 +313,18 @@ export interface UploadState {
 
 /** "album": several photos / videos in one message */
 /** "service": a line about the group itself (made, someone added, left, renamed…): its text is a ServiceEvent as JSON. */
-export type MessageKind = "text" | "album" | "service" | MediaKind;
+export type MessageKind = "text" | "album" | "service" | "sticker" | MediaKind;
+
+/** Which sticker a sticker message is (its bytes: GET /api/stickers/:pack/:id). */
+export interface StickerRef {
+	pack: string;
+	id: string;
+}
+
+/** The sticker catalog (GET /api/stickers). */
+export interface StickerCatalog {
+	packs: readonly StickerPack[];
+}
 
 /** What a service message says (its text, as JSON). Names are as they were at that moment. */
 export interface ServiceEvent {
@@ -540,6 +554,13 @@ export interface Endpoints {
 	"POST /api/music/dna": { body: In<typeof SaveDna>; response: Done & { stored: boolean } };
 	"POST /api/music/love": { body: In<typeof SaveLove>; response: Done & { loved: boolean; taste: SongTaste } };
 	"DELETE /api/music/history": { response: Done };
+
+	"GET /api/stickers": { response: StickerCatalog };
+	// (the bytes themselves, GET /api/stickers/:pack/:id, are WebP, not JSON)
+	"GET /api/stickers/mine": { response: { stickers: { id: number }[] } };
+	"POST /api/stickers/mine": { body: FormData; response: { id: number } };
+	"DELETE /api/stickers/mine/:id": { response: Done };
+	// (one's own sticker bytes, GET /api/stickers/mine/:id, are WebP, not JSON)
 
 	"GET /api/push/publicKey": { response: { publicKey: string } };
 	"POST /api/push/subscribe": { body: In<typeof PushSubscriptionInput>; response: Done };

@@ -13,7 +13,7 @@ import { useStore } from "../../../shared/lib/store";
 import { oneLine, textDirection } from "../../../shared/lib/text";
 import { Icons } from "../../../shared/ui/icons";
 import { editMessage } from "../../services/actions";
-import { forwardTo, MAX_LENGTH, sendFiles, sendText } from "../../services/outbox";
+import { forwardTo, MAX_LENGTH, sendCustomSticker, sendFiles, sendSticker, sendText } from "../../services/outbox";
 import { formatSize, prepareFile, prepareSong, type LocalFile } from "../../services/media";
 import { canRecord } from "../../services/recorder";
 import { clockDuration } from "./VoicePlayer";
@@ -31,6 +31,7 @@ import { RecordButton } from "./RecordButton";
 import { RichInput, type RichInputHandle } from "./RichInput";
 import type { GroupMember } from "../../../shared/api/types";
 import { EmojiPicker } from "./EmojiPicker";
+import { StickerPicker } from "./StickerPicker";
 
 const MAX_LINES = 7;
 /** Files picked at once (each goes as its own message). */
@@ -82,6 +83,8 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 	const input = useRef<RichInputHandle>(null);
 	const selection = useRef({ start: 0, end: 0 });
 	const [emojiOpen, setEmojiOpen] = useState(false);
+	const [stickerOpen, setStickerOpen] = useState(false);
+	const stickerArea = useRef<HTMLDivElement>(null);
 	const [popup, setPopup] = useState(false);
 	const [picker, setPicker] = useState<{ slot: 1 | 2 } | null>(null);
 	// [main, top, bottom]: holding send shows the other two
@@ -136,15 +139,16 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 
 	// a tap outside closes the emoji panel and the send options
 	useEffect(() => {
-		if (!emojiOpen && !popup && !attachOpen) return undefined;
+		if (!emojiOpen && !stickerOpen && !popup && !attachOpen) return undefined;
 		const onDown = (e: PointerEvent) => {
 			const t = e.target as Node;
 			if (emojiOpen && !emojiArea.current?.contains(t)) setEmojiOpen(false);
+			if (stickerOpen && !stickerArea.current?.contains(t)) setStickerOpen(false);
 			if (attachOpen && !attachArea.current?.contains(t) && !attachMenu.current?.contains(t)) setAttachOpen(false);
 		};
 		document.addEventListener("pointerdown", onDown, true);
 		return () => document.removeEventListener("pointerdown", onDown, true);
-	}, [emojiOpen, popup, attachOpen]);
+	}, [emojiOpen, stickerOpen, popup, attachOpen]);
 
 	// files picked but not sent: their pictures' copies are let go when the chat closes
 	const filesRef = useRef(files);
@@ -571,6 +575,23 @@ export function Composer({ row, refCallback, dark }: { row: ContactRow; refCallb
 					<Icons.Emoji />
 				</button>
 				{emojiOpen && <EmojiPicker onPick={insertEmoji} dark={dark} />}
+			</div>
+			<div ref={stickerArea} className="sticker-area">
+				<button type="button" className="sticker-btn" aria-label="Stickers" aria-expanded={stickerOpen} onClick={() => setStickerOpen((v) => !v)}>
+					<Icons.Sticker />
+				</button>
+				{stickerOpen && (
+					<StickerPicker
+						onPick={(ref) => {
+							sendSticker(convId, ref);
+							setStickerOpen(false);
+						}}
+						onPickCustom={(id) => {
+							void sendCustomSticker(convId, id);
+							setStickerOpen(false);
+						}}
+					/>
+				)}
 			</div>
 			<RichInput
 				ref={input}

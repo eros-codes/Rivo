@@ -78,6 +78,7 @@ export const KIND_PREVIEW: Record<Exclude<MessageKind, "text">, string> = {
 	file: "📎 File",
 	audio: "🎵 Audio",
 	album: "🖼 Album",
+	sticker: "🏷 Sticker",
 	service: "",
 };
 
@@ -155,7 +156,7 @@ export interface EffectiveLast {
 export function effectiveLast(row: ContactRow, pending: Pending | undefined, meId: number | null): EffectiveLast | null {
 	if (pending && (!row.lastMessage || pending.createdAt >= row.lastMessage.createdAt)) {
 		return {
-			text: (isGroup(row) && !isChannel(row) ? "You: " : "") + withKind((pending.files && pending.files.length > 1 ? "album" : pending.files?.[0]?.kind) ?? pending.forwardKind, pending.text),
+			text: (isGroup(row) && !isChannel(row) ? "You: " : "") + withKind(pending.sticker ? "sticker" : ((pending.files && pending.files.length > 1 ? "album" : pending.files?.[0]?.kind) ?? pending.forwardKind), pending.text),
 			at: pending.createdAt,
 			mine: true,
 			seen: false,

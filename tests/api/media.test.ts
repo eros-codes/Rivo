@@ -141,7 +141,7 @@ test("what is refused: wrong type for the kind, too big, a voice without or over
 	assert.equal((await start({ kind: "voice", mime: "audio/webm;codecs=opus", size: 1000 })).data.error, "Invalid duration");
 	assert.equal((await start({ kind: "voice", mime: "audio/webm", size: 1000, meta: { durationMs: 11 * 60_000 } })).data.error, "Voice message is too long");
 	assert.equal((await start({ kind: "file", mime: "x", size: 10 })).status, 400);
-	assert.equal((await start({ kind: "sticker", mime: "image/png", size: 10 })).status, 400);
+	assert.equal((await start({ kind: "gif", mime: "image/png", size: 10 })).status, 400);
 	assert.equal((await start({ kind: "file", mime: "text/plain", size: 0 })).data.error, "Empty file");
 	assert.equal((await start({ kind: "file", mime: "text/plain", size: 10, meta: { evil: 1 } })).status, 400, "nothing but the known details");
 

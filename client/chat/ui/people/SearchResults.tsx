@@ -63,6 +63,7 @@ function hitBubble(h: SearchHit, meId: number | null): BubbleData {
 		kind: "text",
 		attachment: null,
 		attachments: [],
+		sticker: null,
 		playedAt: null,
 		uploads: null,
 	};

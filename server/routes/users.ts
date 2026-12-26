@@ -21,7 +21,8 @@ import { invalidateAll, invalidateConversation } from "../services/caches.ts";
 import { broadcastPresence, broadcastUserUpdate } from "../services/presence.ts";
 import { isOnline } from "../realtime/registry.ts";
 import { DELETED as DELETED_MESSAGE } from "../services/messages.ts";
-import { dropFilesOfDeleted, removeAttachments } from "../services/media.ts";
+import fs from "node:fs";
+import { dropFilesOfDeleted, pathOf, removeAttachments } from "../services/media.ts";
 import { log } from "../utils/logger.ts";
 import { meOf } from "../utils/wire.ts";
 import { codeOf } from "../utils/errors.ts";
@@ -261,6 +262,8 @@ router.delete("/me", requireAuth, async (req, res) => {
 			select: { id: true },
 		});
 		const hashed = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), config.bcryptRounds);
+		// their own sticker library (files removed after the row deletion below)
+		const myStickers = await prisma.customSticker.findMany({ where: { ownerId: req.userId }, select: { storageKey: true } });
 		await revokeAllSessions(req.userId);
 		await prisma.$transaction([
 			prisma.contact.deleteMany({ where: { ownerId: req.userId } }),
@@ -275,6 +278,7 @@ router.delete("/me", requireAuth, async (req, res) => {
 			prisma.listenEvent.deleteMany({ where: { userId: req.userId } }),
 			prisma.songTaste.deleteMany({ where: { userId: req.userId } }),
 			prisma.artistTaste.deleteMany({ where: { userId: req.userId } }),
+			prisma.customSticker.deleteMany({ where: { ownerId: req.userId } }),
 			prisma.user.update({
 				where: { id: req.userId },
 				data: {
@@ -296,6 +300,8 @@ router.delete("/me", requireAuth, async (req, res) => {
 		// the files of the wiped chats, and uploads never sent
 		await dropFilesOfDeleted({ conversationId: { in: alone.map((c) => c.id) } });
 		await removeAttachments(await prisma.attachment.findMany({ where: { uploaderId: req.userId, messageId: null }, select: { id: true, storageKey: true, thumbKey: true } }));
+		// the files behind their now-deleted sticker library
+		for (const s of myStickers) await fs.promises.rm(pathOf(s.storageKey), { force: true }).catch(() => undefined);
 		// the other people see "Deleted account" right away
 		await broadcastUserUpdate(req.userId);
 		clearSessionCookies(res);

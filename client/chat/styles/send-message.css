@@ -27,7 +27,8 @@
 	overflow-wrap: anywhere;
 	cursor: text;
 
-	padding: 0.7rem 2.75rem 0.7rem 2.75rem;
+	/* room on the left for the emoji and sticker buttons, on the right for send */
+	padding: 0.7rem 2.75rem 0.7rem 4.65rem;
 	border-radius: 2rem;
 
 	background:
@@ -343,6 +344,183 @@
 .emoji-btn svg {
 	width: 100%;
 	height: 100%;
+}
+/* the sticker button sits just right of the emoji button */
+.sticker-area {
+	display: contents;
+}
+.sticker-btn {
+	padding: 0;
+	position: absolute;
+	height: 1.75rem;
+	width: 1.75rem;
+	left: calc(var(--edge) + env(safe-area-inset-left, 0px) + 0.65rem + 1.95rem);
+	bottom: 0.65rem;
+	background: transparent;
+	border: none;
+	color: var(--text-secondary-color);
+	cursor: pointer;
+	z-index: 1;
+	opacity: 0.8;
+	transition: opacity 0.2s ease-in;
+}
+.sticker-btn:hover {
+	opacity: 1;
+}
+.sticker-btn svg {
+	width: 100%;
+	height: 100%;
+}
+.sticker-picker {
+	position: absolute;
+	bottom: calc(100% + 8px);
+	left: calc(var(--edge) + env(safe-area-inset-left, 0px));
+	z-index: var(--z-menu);
+	width: 320px;
+	height: 380px;
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+	border-radius: 1rem;
+	background-color: var(--header-glass-bg-color);
+	backdrop-filter: blur(7px);
+	-webkit-backdrop-filter: blur(7px);
+	overflow: hidden;
+}
+.sticker-picker-loading,
+.sticker-picker-failed {
+	align-items: center;
+	justify-content: center;
+	color: var(--text-secondary-color);
+	font-size: 0.9rem;
+}
+.sticker-grid {
+	flex: 1;
+	overflow-y: auto;
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 0.3rem;
+	padding: 0.6rem 0.7rem;
+	align-content: start;
+}
+/* the "+" to add one's own sticker */
+.sticker-add {
+	display: grid;
+	place-items: center;
+	border: 1.5px dashed rgba(127, 127, 127, 0.45);
+	color: var(--text-secondary-color);
+}
+.sticker-add svg {
+	width: 40%;
+	height: 40%;
+}
+.sticker-adding {
+	animation: rivo-spin 0.8s linear infinite;
+}
+/* one of the user's own stickers: the image sends, the ✕ removes */
+.sticker-own {
+	position: relative;
+	padding: 0;
+}
+.sticker-own-send {
+	width: 100%;
+	height: 100%;
+	padding: 0.3rem;
+	background: transparent;
+	border: none;
+	border-radius: 0.75rem;
+	cursor: pointer;
+}
+.sticker-remove {
+	position: absolute;
+	top: -2px;
+	right: -2px;
+	width: 1.1rem;
+	height: 1.1rem;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: rgba(20, 20, 20, 0.75);
+	color: #fff;
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity 0.15s ease;
+}
+.sticker-own:hover .sticker-remove,
+.sticker-remove:focus-visible {
+	opacity: 1;
+}
+/* on touch there is no hover: the remove button stays visible */
+@media (hover: none) {
+	.sticker-remove {
+		opacity: 1;
+	}
+}
+.sticker-remove svg {
+	width: 70%;
+	height: 70%;
+}
+.sticker-empty {
+	grid-column: 1 / -1;
+	margin: 1.5rem 0.5rem;
+	text-align: center;
+	color: var(--text-secondary-color);
+	font-size: 0.85rem;
+}
+.sticker-tab svg {
+	width: 1.5rem;
+	height: 1.5rem;
+	color: var(--text-secondary-color);
+}
+.sticker-cell {
+	background: transparent;
+	border: none;
+	border-radius: 0.75rem;
+	padding: 0.3rem;
+	cursor: pointer;
+	aspect-ratio: 1;
+	transition: background-color 0.15s ease;
+}
+.sticker-cell:hover {
+	background: rgba(127, 127, 127, 0.18);
+}
+.sticker-thumb {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+.sticker-tabs {
+	display: flex;
+	gap: 0.25rem;
+	padding: 0.4rem 0.6rem;
+	border-top: 1px solid rgba(127, 127, 127, 0.2);
+	overflow-x: auto;
+}
+.sticker-tab {
+	flex: 0 0 auto;
+	width: 2.25rem;
+	height: 2.25rem;
+	padding: 0.25rem;
+	background: transparent;
+	border: none;
+	border-radius: 0.6rem;
+	cursor: pointer;
+	opacity: 0.6;
+	transition:
+		opacity 0.15s ease,
+		background-color 0.15s ease;
+}
+.sticker-tab.active {
+	opacity: 1;
+	background: rgba(127, 127, 127, 0.2);
+}
+.sticker-tab-icon {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
 }
 emoji-picker {
 	position: absolute;

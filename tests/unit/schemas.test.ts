@@ -34,7 +34,7 @@ test("ids: whole numbers 1…2³¹−1, as numbers or digits; nothing else reach
 
 test("a new message: trimmed and checked", () => {
 	const m = accepted(check(SendMessage, { conversationId: "7", text: "  hi  ", clientId: "abcdefgh" }));
-	assert.deepEqual(m, { conversationId: 7, forwardOf: null, attachmentId: null, attachmentIds: [], text: "hi", isOneTime: false, isTimeCapsule: false, clientId: "abcdefgh", replyToId: null, scheduledFor: null, clip: null, replyAtMs: null });
+	assert.deepEqual(m, { conversationId: 7, forwardOf: null, attachmentId: null, attachmentIds: [], text: "hi", isOneTime: false, isTimeCapsule: false, clientId: "abcdefgh", replyToId: null, scheduledFor: null, clip: null, replyAtMs: null, sticker: null });
 	// a quote of "" is no quote; nothing that is not a flag counts as one
 	assert.equal(accepted(check(SendMessage, { conversationId: 7, text: "x", replyToId: "" })).replyToId, null);
 	assert.equal(refusal(SendMessage, { conversationId: 7, text: "x", isOneTime: "yes" }), "Invalid data");

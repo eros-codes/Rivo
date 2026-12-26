@@ -188,6 +188,46 @@ async function finishImage(a: AttachmentRow): Promise<Prisma.AttachmentUpdateInp
 	};
 }
 
+/** A sticker's longest side (square-ish, small). */
+const STICKER_SIDE = 512;
+
+/**
+ * Re-encodes a sticker image: a real picture only, turned upright, scaled to
+ * at most 512, as WebP with its transparency kept (never flattened), plus a
+ * tiny preview. Throws BadFile on anything that is not a decodable image.
+ */
+export async function encodeSticker(input: Buffer): Promise<{ data: Buffer; width: number; height: number; preview: Buffer }> {
+	try {
+		const head = await sharp(input, { limitInputPixels: false }).metadata();
+		if (!head.width || !head.height || head.width * head.height > MAX_INPUT_PIXELS) throw new BadFile("Image is too large");
+		if (!["jpeg", "png", "webp"].includes(String(head.format))) throw new BadFile("Invalid image file");
+		// no flatten: a PNG/WebP sticker keeps its transparency
+		const img = sharp(input, { limitInputPixels: MAX_INPUT_PIXELS }).autoOrient();
+		const out = await img.clone().resize({ width: STICKER_SIDE, height: STICKER_SIDE, fit: "inside", withoutEnlargement: true }).webp({ quality: 90 }).toBuffer({ resolveWithObject: true });
+		const preview = await img.clone().resize({ width: 16, height: 16, fit: "inside" }).webp({ quality: 60 }).toBuffer();
+		return { data: out.data, width: out.info.width, height: out.info.height, preview };
+	} catch (e) {
+		if (e instanceof BadFile) throw e;
+		throw new BadFile("Invalid image file");
+	}
+}
+
+/** A sent sticker (a copy of a library sticker): re-encoded WebP, alpha kept. */
+async function finishSticker(a: AttachmentRow): Promise<Prisma.AttachmentUpdateInput> {
+	const enc = await encodeSticker(await readAll(a));
+	const k: FileKey = { dek: unwrapDEK(a.wrapped_dek, a.key_id), iv: newIv(), storageKey: a.storageKey, size: enc.data.length };
+	await writeWhole(k, enc.data);
+	const meta = { ...readMeta(a, k.dek), width: enc.width, height: enc.height };
+	return {
+		mime: "image/webp",
+		size: k.size,
+		received: k.size,
+		iv: k.iv.toString("base64"),
+		meta: sealText(JSON.stringify(meta), k.dek),
+		preview: sealText(`data:image/webp;base64,${enc.preview.toString("base64")}`, k.dek),
+	};
+}
+
 // ─── A video's poster (a song's cover) ─────────────────────────────────────────────────────
 // The sending device takes a frame of the video (the server never decodes a
 // video); here it is only ever a picture: decoded, re-encoded, kept
@@ -246,8 +286,8 @@ export async function readPoster(a: AttachmentRow): Promise<Buffer | null> {
  */
 export async function finish(a: AttachmentRow): Promise<AttachmentRow> {
 	let data: Prisma.AttachmentUpdateInput = {};
-	if (a.kind === "image") {
-		const turn = oneImageAtATime(() => finishImage(a));
+	if (a.kind === "image" || a.kind === "sticker") {
+		const turn = oneImageAtATime(() => (a.kind === "sticker" ? finishSticker(a) : finishImage(a)));
 		if (!turn) throw new Busy();
 		data = await turn;
 	}

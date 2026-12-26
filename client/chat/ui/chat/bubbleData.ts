@@ -1,6 +1,6 @@
 // A message as one bubble shows it: server messages and messages still
 // being sent look the same; labels are as the viewer should read them.
-import type { LiveMessage, MessageKind, Reaction, WireAttachment } from "../../../shared/api/types";
+import type { LiveMessage, MessageKind, Reaction, StickerRef, WireAttachment } from "../../../shared/api/types";
 import { KIND_PREVIEW } from "../../state/contactModel";
 import { parseService, serviceText } from "../../state/groupModel";
 import { plainText } from "../../../../shared/format.ts";
@@ -45,6 +45,8 @@ export interface BubbleData {
 	attachment: WireAttachment | null;
 	/** all of its files (an album has several) */
 	attachments: WireAttachment[];
+	/** a sticker message: which sticker it is (kind === "sticker") */
+	sticker: StickerRef | null;
 	/** when its recipient opened it */
 	playedAt: string | null;
 	/** files still being sent from this device (several for an album) */
@@ -109,6 +111,7 @@ export function fromMessage(m: LiveMessage, ctx: BubbleContext): BubbleData {
 		kind: m.kind,
 		attachment: m.attachment,
 		attachments: m.attachments ?? (m.attachment ? [m.attachment] : []),
+		sticker: m.sticker ?? null,
 		playedAt: m.playedAt,
 		uploads: null,
 	};
@@ -143,9 +146,10 @@ export function fromPending(p: Pending, ctx: BubbleContext): BubbleData {
 		status: p.status === "failed" ? "failed" : "pending",
 		error: p.error,
 		unseen: false,
-		kind: p.files ? (p.files.length > 1 ? "album" : p.files[0]!.kind) : "text",
+		kind: p.sticker ? "sticker" : p.files ? (p.files.length > 1 ? "album" : p.files[0]!.kind) : "text",
 		attachment: null,
 		attachments: [],
+		sticker: p.sticker ?? null,
 		playedAt: null,
 		uploads: p.files ?? null,
 	};

@@ -11,6 +11,7 @@ import { decryptAux, decryptBody, isCapsuleLocked, MESSAGE_INCLUDE, serializeMes
 import { type AttachmentRow, copyAttachment, dropFilesOfDeleted, MissingFile, roomFor } from "./media.ts";
 import { storedSize } from "../utils/mediaCrypto.ts";
 import { ALBUM_KINDS, type MediaKind } from "../../shared/media.ts";
+import { isSticker } from "../../shared/stickers.ts";
 import { blockState, chatTypeOf, getMembersCached, getRecipientsCached, isMember, isMultiChat, invalidateConversation, type Recipient } from "./caches.ts";
 import { deliverToConversation, emitToUser, hasVisibleSocket } from "../realtime/registry.ts";
 import { emitContactUpsert } from "./contacts.ts";
@@ -103,6 +104,7 @@ const KIND_LABEL: Record<Exclude<MessageKind, "text">, string> = {
 	file: "📎 File",
 	audio: "🎵 Audio",
 	album: "🖼 Album",
+	sticker: "🏷 Sticker",
 	service: "",
 };
 export function kindLabel(kind: string): string | null {
@@ -205,6 +207,14 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 	let kind: MessageKind = "text";
 	let attachments: AttachmentRow[] = [];
 	let copyFrom: AttachmentRow[] = [];
+
+	// a sticker: its reference (pack + id) is the body, stored encrypted like
+	// any text. The bytes are a shared asset, not kept per message.
+	if (data.sticker) {
+		if (!isSticker(data.sticker.pack, data.sticker.id)) return { error: "Invalid sticker" };
+		kind = "sticker";
+		text = JSON.stringify({ pack: data.sticker.pack, id: data.sticker.id });
+	}
 
 	let scheduledFor: Date | null = null;
 	if (isTimeCapsule && data.scheduledFor) {
@@ -319,9 +329,13 @@ async function prepareSend(actor: Actor, data: SendInput): Promise<Prepared | Fa
 		// not outlive being read) or someone's still sealed time capsule
 		const hidden = target.isDeleted || target.isOneTime || (isCapsuleLocked(target) && target.senderId !== actor.userId);
 		if (!hidden) {
-			const body = decryptBody(target);
-			// a file without a caption is quoted by what it is
-			if (body.ok) replyToText = cleanText(body.text) ?? kindLabel(target.kind);
+			// a sticker is quoted by what it is, not by its reference
+			if (target.kind === "sticker") replyToText = kindLabel("sticker");
+			else {
+				const body = decryptBody(target);
+				// a file without a caption is quoted by what it is
+				if (body.ok) replyToText = cleanText(body.text) ?? kindLabel(target.kind);
+			}
 		}
 		// a moment of a song: only of a song (and one that can be heard)
 		if (data.replyAtMs != null) {
@@ -575,6 +589,7 @@ export async function forwardMessagesAs(
 			attachmentIds: [],
 			clip: null,
 			replyAtMs: null,
+			sticker: null,
 			clientId,
 			text: "",
 			isOneTime: false,
@@ -602,6 +617,7 @@ export async function editMessageAs(actor: Actor, { messageId: msgId, text: plai
 		if (message.kind === "service") return { error: ERR.service };
 		if (message.isTimeCapsule && !message.openedAt) return { error: "Cannot edit a sealed time capsule" };
 		if (message.isOneTime) return { error: "One-time messages cannot be edited" };
+		if (message.kind === "sticker") return { error: "Stickers cannot be edited" };
 		if (message.forwardedFrom) return { error: "Forwarded messages cannot be edited" };
 		// only while in the chat (someone who left or was removed changes nothing in it);
 		// a channel's post only while its author may still post there

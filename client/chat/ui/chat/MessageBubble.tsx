@@ -16,6 +16,8 @@ import { MessageMedia, playSongOf } from "./MessageMedia";
 import { clockDuration } from "./VoicePlayer";
 import { ClipFull } from "./ClipCard";
 import { playSongAt } from "../../services/music";
+import { stickerUrl } from "../../services/stickers";
+import { localPicture } from "../../services/outbox";
 import { chats } from "../../state/stores";
 
 /** A reply at a moment of a song: the song, from there (when it is loaded here). */
@@ -362,7 +364,19 @@ export const MessageBubble = memo(function MessageBubble({
 
 	const progress = Math.min(swipeX / SWIPE_REPLY_PX, 1);
 	// (a sealed capsule's recipient gets no file: it shows as any capsule)
-	const hasMedia = !lockedView && data.kind !== "text" && (!!data.attachment || !!data.uploads);
+	// a sticker is a shipped one (a reference) or a user's own (an encrypted
+	// attachment); either way it is just its image, no bubble
+	const isSticker = !lockedView && data.kind === "sticker";
+	const stickerSrc = !isSticker
+		? null
+		: data.sticker
+			? stickerUrl(data.sticker)
+			: data.attachment
+				? `/api/attachments/${data.attachment.id}`
+				: data.clientId
+					? localPicture(data.clientId)
+					: null;
+	const hasMedia = !lockedView && !isSticker && data.kind !== "text" && (!!data.attachment || !!data.uploads);
 	const classes = [
 		"chat-message",
 		data.mine ? "outgoing" : "incoming",
@@ -375,6 +389,9 @@ export const MessageBubble = memo(function MessageBubble({
 		hasMedia && "has-media",
 		// (a video message is its own shape: no bubble around it)
 		hasMedia && data.kind === "note" && !data.isOneTime && "bare",
+		// (a sticker floats free too: no bubble, just the image)
+		isSticker && "bare",
+		isSticker && "sticker-message",
 		highlighted && (data.mine ? "highlight-outgoing-reply" : "highlight-incoming-reply"),
 		fading && "fading-slow",
 		vanishing && "vanishing",
@@ -460,6 +477,8 @@ export const MessageBubble = memo(function MessageBubble({
 					style={reveal === "fade" ? undefined : { filter: "blur(7px)", opacity: 0.18, userSelect: "none", pointerEvents: "none" }}
 					className={reveal === "fade" ? "capsule-reveal" : undefined}
 				/>
+			) : isSticker ? (
+				stickerSrc && <img className="chat-sticker" src={stickerSrc} alt="Sticker" draggable={false} />
 			) : (
 				<>
 					{hasMedia && <MessageMedia data={data} passive={passive} />}

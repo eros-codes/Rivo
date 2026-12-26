@@ -8,7 +8,18 @@ import { messageOf } from "./errors.ts";
 import { iso, isoOrNull } from "./wire.ts";
 import { type AttachmentRow, wireAttachment } from "../services/media.ts";
 import type { ReadState } from "../services/conversations.ts";
-import type { LiveMessage, MessageKind, MessagePreview, Tombstone } from "../../shared/api.ts";
+import type { LiveMessage, MessageKind, MessagePreview, StickerRef, Tombstone } from "../../shared/api.ts";
+import { isSticker } from "../../shared/stickers.ts";
+
+/** A sticker message's body is `{pack,id}`; read it back, or null if it is not a known sticker. */
+function parseStickerRef(text: string): StickerRef | null {
+	try {
+		const r = JSON.parse(text) as { pack?: unknown; id?: unknown };
+		return isSticker(r.pack, r.id) ? { pack: r.pack, id: r.id as string } : null;
+	} catch {
+		return null;
+	}
+}
 
 /**
  * A stored message, with its reactions and its file when they were loaded,
@@ -105,7 +116,15 @@ export function serializeMessage(m: StoredMessage, viewerId: number | null, { no
 	}
 	// a sealed capsule says nothing of what it holds: not even that it is a file
 	const kind = hidden ? "text" : (m.kind as MessageKind);
-	const files = kind !== "text" ? (m.attachments ?? []).map(wireAttachment).filter((a): a is NonNullable<typeof a> => a !== null) : [];
+	// a sticker is one of two things: a shipped one (its reference is the body,
+	// no file) or a user's own (an encrypted "sticker" attachment, no reference)
+	let sticker: StickerRef | null = null;
+	if (kind === "sticker") {
+		sticker = text ? parseStickerRef(text) : null;
+		text = null;
+	}
+	const custom = kind === "sticker" && !sticker;
+	const files = (kind !== "text" && kind !== "sticker") || custom ? (m.attachments ?? []).map(wireAttachment).filter((a): a is NonNullable<typeof a> => a !== null) : [];
 	const out: LiveMessage = {
 		id: m.id,
 		conversationId: m.conversationId,
@@ -139,6 +158,7 @@ export function serializeMessage(m: StoredMessage, viewerId: number | null, { no
 	// a part of a song, a moment of one (not for a sealed capsule's recipient)
 	if (!hidden && m.clipStartMs != null && m.clipEndMs != null) out.clip = { startMs: m.clipStartMs, endMs: m.clipEndMs };
 	if (m.replyAtMs != null) out.replyAtMs = m.replyAtMs;
+	if (sticker) out.sticker = sticker;
 	// the id the sending device gave it (lets that device match its pending copy)
 	if (isSender && m.clientId) out.clientId = m.clientId;
 	return out;
@@ -204,11 +224,13 @@ export function previewMessage(m: Message & ReadState, viewerId: number, now = n
 	const isSender = m.senderId === viewerId;
 	const locked = isCapsuleLocked(m, now) && !isSender;
 	const masked = locked || (!!m.isOneTime && !isSender);
+	// a sticker's body is its reference, never shown as preview text
+	const bodyText = masked || m.kind === "sticker" ? null : decryptBody(m).text;
 	return {
 		id: m.id,
 		conversationId: m.conversationId,
 		senderId: m.senderId,
-		text: masked ? null : decryptBody(m).text,
+		text: bodyText,
 		kind: locked ? "text" : (m.kind as MessageKind),
 		senderName,
 		createdAt: iso(m.createdAt),

@@ -1,5 +1,5 @@
 // What the chat app keeps in memory, besides the server's own shapes.
-import type { LiveMessage, MediaKind, MessageKind, PinnedItem } from "../../shared/api/types";
+import type { LiveMessage, MediaKind, MessageKind, PinnedItem, StickerRef } from "../../shared/api/types";
 
 export type SendMode = "normal" | "one-time" | "time-capsule";
 
@@ -57,6 +57,8 @@ export interface Pending {
 	clip?: { startMs: number; endMs: number };
 	/** with replyTo (a song): the moment of it the reply is about (ms) */
 	replyAtMs?: number;
+	/** a sticker message: which sticker it is (kind is then "sticker", text empty) */
+	sticker?: StickerRef | null;
 }
 
 /** The part of a chat this device has loaded. */

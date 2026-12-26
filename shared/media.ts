@@ -3,7 +3,7 @@
 // person before the server would refuse. Plain values only (the app bundles
 // this file).
 
-export const MEDIA_KINDS = ["voice", "note", "image", "file", "video", "audio"] as const;
+export const MEDIA_KINDS = ["voice", "note", "image", "file", "video", "audio", "sticker"] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
 
 const MB = 1024 * 1024;
@@ -16,6 +16,8 @@ export const MEDIA_MAX_BYTES: Record<MediaKind, number> = {
 	file: 50 * MB,
 	video: 100 * MB,
 	audio: 50 * MB,
+	// a custom sticker's image (re-encoded small; the source is bounded too)
+	sticker: 5 * MB,
 };
 
 /** The longest voice message. */
@@ -43,6 +45,8 @@ export const MEDIA_MIMES: Record<Exclude<MediaKind, "file">, readonly string[]> 
 	image: ["image/jpeg", "image/png", "image/webp"],
 	video: ["video/mp4", "video/webm", "video/quicktime"],
 	audio: ["audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg", "audio/webm", "audio/flac", "audio/wav", "audio/x-wav"],
+	// a sticker is sent as a WebP (what the library re-encodes to), alpha kept
+	sticker: ["image/webp", "image/png"],
 };
 
 /** A file's name, a song's title, artist or album. */

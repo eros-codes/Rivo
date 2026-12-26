@@ -26,6 +26,7 @@ import messageRoutes from "./routes/messages.ts";
 import pushRoutes from "./routes/push.ts";
 import attachmentRoutes from "./routes/attachments.ts";
 import musicRoutes from "./routes/music.ts";
+import stickerRoutes from "./routes/stickers.ts";
 import { log, requestLogging } from "./utils/logger.ts";
 import { messageOf } from "./utils/errors.ts";
 import { emailKey, findUserByIdentifier, normalizeUsername } from "./utils/userLookup.ts";
@@ -211,6 +212,7 @@ app.use("/api/messages", messageRoutes);
 app.use("/api/push", pushRoutes);
 app.use("/api/attachments", attachmentRoutes);
 app.use("/api/music", musicRoutes);
+app.use("/api/stickers", stickerRoutes);
 app.use("/api", (_req, res) => void res.status(404).json({ error: "Not found" }));
 
 // ─── Pages and files ──────────────────────────────────────────────────────

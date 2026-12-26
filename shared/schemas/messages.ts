@@ -5,6 +5,12 @@ import { ALBUM_MAX } from "../media.ts";
 import { BATCH_MAX, CLIP_MAX_MS, CLIP_MIN_MS, EMOJI_MAX_LENGTH, MESSAGE_MAX_LENGTH, MESSAGE_SEARCH_MAX } from "../limits.ts";
 import { clientId, flag, id, nullableId, optionalId, toId, trimmed } from "./common.ts";
 import { plainLength, tidyFormatted } from "../format.ts";
+import { isSticker } from "../stickers.ts";
+
+/** A reference to a sticker in the catalog (its ids are short and known). */
+const stickerRef = z
+	.object({ pack: z.string().max(64, { error: "Invalid sticker" }), id: z.string().max(64, { error: "Invalid sticker" }) })
+	.nullish();
 
 const INVALID = "Invalid data";
 
@@ -57,6 +63,7 @@ export const SendMessage = z
 			})
 			.nullish(),
 		replyAtMs: z.number({ error: "Invalid replyAtMs" }).int({ error: "Invalid replyAtMs" }).min(0, { error: "Invalid replyAtMs" }).max(4 * 3600_000, { error: "Invalid replyAtMs" }).nullish(),
+		sticker: stickerRef,
 	})
 	.superRefine((m, ctx) => {
 		const fail = (message: string) => ctx.addIssue({ code: "custom", message });
@@ -64,6 +71,12 @@ export const SendMessage = z
 		const files = m.attachmentIds?.length ? m.attachmentIds : [];
 		if (files.length && m.attachmentId) return fail(INVALID);
 		if (new Set(files).size !== files.length) return fail("Invalid attachmentIds");
+		// a sticker is a message on its own: no text, file, forward, capsule, one-time or reply rides with it
+		if (m.sticker) {
+			if (!isSticker(m.sticker.pack, m.sticker.id)) return fail("Invalid sticker");
+			if (m.text || m.attachmentId || files.length || m.forwardOf || m.isOneTime || m.isTimeCapsule || m.clip || m.replyToId != null) return fail(INVALID);
+			return;
+		}
 		if (!m.forwardOf && !m.attachmentId && !files.length && !m.text) return fail(INVALID);
 		if (m.forwardOf && (m.attachmentId || files.length)) return fail(INVALID);
 		if (files.length > 1 && m.isOneTime) return fail("An album can't be one-time");
@@ -87,6 +100,7 @@ export const SendMessage = z
 		clientId: m.clientId ?? null,
 		clip: m.clip ?? null,
 		replyAtMs: m.replyAtMs ?? null,
+		sticker: m.sticker ?? null,
 		// (a date without the capsule means nothing)
 		scheduledFor: m.isTimeCapsule ? (capsuleDate(m.scheduledFor) ?? null) : null,
 	}));

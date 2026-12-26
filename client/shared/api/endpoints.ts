@@ -153,6 +153,13 @@ export const musicApi = {
 	love: (attachmentId: number, loved: boolean) => http.post<Answer<"POST /api/music/love">>("/api/music/love", { attachmentId, loved } satisfies Body<"POST /api/music/love">),
 };
 
+export const stickersApi = {
+	catalog: () => http.get<Answer<"GET /api/stickers">>("/api/stickers"),
+	mine: () => http.get<Answer<"GET /api/stickers/mine">>("/api/stickers/mine"),
+	addMine: (form: FormData) => http.post<Answer<"POST /api/stickers/mine">>("/api/stickers/mine", form),
+	removeMine: (id: number) => http.del<Answer<"DELETE /api/stickers/mine/:id">>(`/api/stickers/mine/${id}`),
+};
+
 export const pushApi = {
 	publicKey: () => http.get<Answer<"GET /api/push/publicKey">>("/api/push/publicKey"),
 	subscribe: (sub: PushSubscriptionJSON) => http.post<Answer<"POST /api/push/subscribe">>("/api/push/subscribe", sub),

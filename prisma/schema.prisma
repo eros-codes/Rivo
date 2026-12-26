@@ -51,6 +51,26 @@ model User {
   blockedBy      Block[] @relation("blocked")
   passwordResets PasswordResetToken[]
   sessions       Session[]
+  customStickers CustomSticker[]
+}
+
+// A sticker a user made from their own picture: a private library, only ever
+// theirs. The image is kept on disk outside public/, encrypted with its own
+// key (DEK wrapped by the KEK), like an attachment. Sending one copies it
+// into the chat as a "sticker" attachment, so the chat's own members-only
+// rules — not anything bespoke — decide who may see it.
+model CustomSticker {
+  id          Int      @id @default(autoincrement())
+  owner       User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerId     Int
+  // the file's name on disk: random, never anything the user chose
+  storageKey  String   @unique
+  wrapped_dek String
+  key_id      String
+  size        Int
+  createdAt   DateTime @default(now())
+
+  @@index([ownerId])
 }
 
 // One signed-in device. The session cookie carries a JWT that names it, so a

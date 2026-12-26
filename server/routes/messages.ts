@@ -54,8 +54,8 @@ setInterval(() => {
 /** A batch of messages for the search, newest first, older than `cursor`. */
 function searchBatch(convIds: number[], cursor: number | null, take: number) {
 	return prisma.message.findMany({
-		// (a line about a group itself is not something anyone wrote)
-		where: { conversationId: { in: convIds }, isDeleted: false, kind: { not: "service" }, ...(cursor ? { id: { lt: cursor } } : {}) },
+		// (a line about a group itself is not something anyone wrote; a sticker has no text to find)
+		where: { conversationId: { in: convIds }, isDeleted: false, kind: { notIn: ["service", "sticker"] }, ...(cursor ? { id: { lt: cursor } } : {}) },
 		orderBy: { id: "desc" },
 		take,
 		select: {

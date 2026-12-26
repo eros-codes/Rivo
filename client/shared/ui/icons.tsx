@@ -112,6 +112,7 @@ export const Icons = {
 	),
 	Back: make("0 0 24 24", 24, <path fill="currentColor" d={CHEVRON_LEFT} />),
 	Close: make("0 0 24 24", 24, <path fill="currentColor" d={CLOSE_PATH} />),
+	Plus: make("0 0 24 24", 24, <path fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2" d="M12 5v14M5 12h14" />),
 	CloseThin: make(
 		"0 0 24 24",
 		24,
@@ -213,6 +214,18 @@ export const Icons = {
 		"0 0 24 24",
 		24,
 		<path fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14.828 14.828a4 4 0 0 1-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0" />,
+	),
+	Sticker: make(
+		"0 0 24 24",
+		24,
+		<path
+			fill="none"
+			stroke="currentColor"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			strokeWidth="2"
+			d="M20 12V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5m2 1v-5a1 1 0 0 1 1-1h5m-1 1l-6 6M9 10h.01M15 10h.01M9.5 14.5a3.5 3.5 0 0 0 4 1"
+		/>,
 	),
 	Send: make(
 		"0 0 24 24",

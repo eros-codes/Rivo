@@ -131,6 +131,8 @@ export interface SendPayload {
 	clip?: { startMs: number; endMs: number };
 	/** with replyToId (a song): the moment of it the reply is about (ms) */
 	replyAtMs?: number;
+	/** a sticker message: which sticker it is (nothing else rides with it) */
+	sticker?: { pack: string; id: string };
 }
 
 /** One item of a selection forward. */
